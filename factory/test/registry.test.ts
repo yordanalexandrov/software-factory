@@ -1,14 +1,14 @@
 // Unit tests for the workspace registry: strict parsing, persistence and checkout verification.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { FactoryError } from '../src/errors.js';
 import {
-  configDir, digestSettings, editedEntry, MAX_DIGEST_TIMES, MAX_LABEL_CHARS, explainSettings, isNotifyMode, loadRegistry, NOTIFY_MODES, parseRegistry, resolveWorkspace, saveRegistry, setWorkspaceAutoPlanner, WORKSPACE_COLORS, workspaceApp, workspaceColor,
-  workspaceDigest, workspaceIssueImport, workspaceNotify, workspaceNotifyMode,
+  configDir, DEFAULT_SOURCE_LABELS, digestSettings, editedEntry, MAX_DIGEST_TIMES, MAX_LABEL_CHARS, explainSettings, isNotifyMode, loadRegistry, NOTIFY_MODES, parseRegistry, resolveWorkspace, saveRegistry, setWorkspaceAutoPlanner, WORKSPACE_COLORS, workspaceApp, workspaceColor,
+  workspaceDigest, workspaceIssueImport, workspaceNotify, workspaceNotifyMode, workspaceTaskSource,
 } from '../src/registry.js';
 
 let temp: string;
@@ -159,6 +159,72 @@ test('parseRegistry, workspaceIssueImport and editedEntry (SF-311): issue_import
   assert.equal(workspaceIssueImport({ read_checkout: '/srv/app' }), undefined);
   const edit = { read_checkout: '/srv/b', description: '', app: '', handoff: 'default', color: 'auto', digest: { track: false, my_work: false } } as const;
   assert.deepEqual(editedEntry({ read_checkout: '/srv/a', issue_import: issueImport }, edit), { read_checkout: '/srv/b', issue_import: issueImport });
+});
+
+test('parseRegistry and workspaceTaskSource (GHA-20): task_source with and without labels; the defaults filled in on read only', () => {
+  const withSource = (value: unknown): string => JSON.stringify({ workspaces: { app: { read_checkout: '/srv/app', task_source: value } } });
+  const bare = { kind: 'github-issues', prefix: 'GH' };
+  assert.deepEqual(parseRegistry(withSource(bare)).workspaces.app, { read_checkout: '/srv/app', task_source: bare });
+  assert.deepEqual(workspaceTaskSource(parseRegistry(withSource(bare)).workspaces.app!), { kind: 'github-issues', prefix: 'GH', labels: { ...DEFAULT_SOURCE_LABELS } });
+  assert.deepEqual(DEFAULT_SOURCE_LABELS, { ready: 'ready-for-agent', working: 'agent:working', needsYou: 'agent:needs-you', inReview: 'agent:in-review', reviewClaude: 'review:claude' });
+  const labelled = { ...bare, labels: { ready: 'Go now', review_claude: `${'x'.repeat(50)}` } };
+  assert.deepEqual(parseRegistry(withSource(labelled)).workspaces.app?.task_source, labelled);
+  assert.deepEqual(workspaceTaskSource(parseRegistry(withSource(labelled)).workspaces.app!), {
+    kind: 'github-issues', prefix: 'GH', labels: { ...DEFAULT_SOURCE_LABELS, ready: 'Go now', reviewClaude: 'x'.repeat(50) },
+  });
+  assert.deepEqual(workspaceTaskSource(parseRegistry(withSource({ ...bare, labels: {} })).workspaces.app!)?.labels, DEFAULT_SOURCE_LABELS);
+  assert.equal(workspaceTaskSource({ read_checkout: '/srv/app' }), undefined);
+});
+
+test('parseRegistry (GHA-20): a bad task_source is registry_invalid naming its path', () => {
+  const withSource = (value: unknown): string => JSON.stringify({ workspaces: { app: { read_checkout: '/srv/app', task_source: value } } });
+  const bare = { kind: 'github-issues', prefix: 'GH' };
+  const refused: unknown[] = [
+    { kind: 'github-issues' },
+    { prefix: 'GH' },
+    { ...bare, prefix: 'gh' },
+    { ...bare, prefix: 'G-H' },
+    { ...bare, prefix: '' },
+    { ...bare, kind: 'gitlab-issues' },
+    { ...bare, extra: 1 },
+    { ...bare, labels: { ready: 'a', extra: 'b' } },
+    { ...bare, labels: { ready: 'a,b' } },
+    { ...bare, labels: { ready: 'x'.repeat(51) } },
+    { ...bare, labels: { ready: '' } },
+    { ...bare, labels: { ready: ' ready' } },
+    { ...bare, labels: { ready: 'ready ' } },
+    { ...bare, labels: { ready: 'rea\ndy' } },
+    { ...bare, labels: { ready: 'rea\u007fdy' } },
+    { ...bare, labels: { ready: 'ready\u0085agent' } },
+    { ...bare, labels: { working: '\u009fbusy' } },
+    { ...bare, labels: { ready: 7 } },
+    { ...bare, labels: { ready: 'same', working: 'same' } },
+    // Equal to a default, and equal but for case.
+    { ...bare, labels: { ready: 'agent:working' } },
+    { ...bare, labels: { needs_you: 'Review:Claude' } },
+    { ...bare, labels: { ready: 'Go', in_review: 'gO' } },
+    'github-issues',
+  ];
+  for (const value of refused) {
+    invalid(withSource(value));
+    assert.throws(() => parseRegistry(withSource(value)), /workspaces\.app\.task_source/, JSON.stringify(value));
+  }
+  assert.throws(() => parseRegistry(withSource({ ...bare, labels: { ready: 'agent:WORKING' } })), /workspaces\.app\.task_source\.labels: the five label names/);
+});
+
+test('saveRegistry, resolveWorkspace and editedEntry (GHA-20): a save writes no defaults; taskSource only with the key, labels filled; the Edit keeps it', async () => {
+  const dir = join(temp, 'resolve-task-source');
+  const source = { kind: 'github-issues' as const, prefix: 'GH', labels: { working: 'busy' } };
+  await saveRegistry({ workspaces: { on: { read_checkout: repo, task_source: source }, unset: { read_checkout: repo } } }, dir);
+  assert.deepEqual(JSON.parse(await readFile(join(dir, 'workspaces.json'), 'utf8')).workspaces.on.task_source, { kind: 'github-issues', prefix: 'GH', labels: { working: 'busy' } });
+  assert.deepEqual(await resolveWorkspace('on', dir), {
+    name: 'on', readCheckout: repo, workCheckout: repo,
+    taskSource: { kind: 'github-issues', prefix: 'GH', labels: { ...DEFAULT_SOURCE_LABELS, working: 'busy' } },
+  });
+  assert.deepEqual(await resolveWorkspace('unset', dir), { name: 'unset', readCheckout: repo, workCheckout: repo });
+  assert.equal(Object.hasOwn(await resolveWorkspace('unset', dir), 'taskSource'), false);
+  const edit = { read_checkout: '/srv/b', description: '', app: '', handoff: 'default', color: 'auto', digest: { track: false, my_work: false } } as const;
+  assert.deepEqual(editedEntry({ read_checkout: '/srv/a', task_source: source }, edit), { read_checkout: '/srv/b', task_source: source });
 });
 
 test('setWorkspaceAutoPlanner (SF-301): on writes auto_planner true, off removes the key and keeps the others, an unknown name is workspace_not_found', async () => {

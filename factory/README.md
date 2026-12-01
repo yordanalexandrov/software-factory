@@ -743,7 +743,7 @@ relative one is one warning at start, and the dashboard then shows none.
 | `SF_NOTIFY_ITERATIONS` | off | `on` also notifies `awaiting_review` (each published iteration). |
 | `SF_NTFY_URL` | unset | Full ntfy topic URL, e.g. `https://ntfy.sh/<topic>`; unset disables ntfy. |
 | `SF_NTFY_TOKEN` | unset | Sent as `Authorization: Bearer <token>` to a server that needs it. |
-| `SF_GITHUB_TOKEN` | unset | The GitHub token of the merge request actions (SF-048): a fine-grained token on the repository with Pull requests read and write, Contents read and write (write for `sf mr merge` and the deletion of the merged branch), Checks read for `sf mr status`. Sent only as `Authorization: Bearer <token>` to `https://api.github.com`. Unset turns the actions off for workspaces on `github.com`, saying so. |
+| `SF_GITHUB_TOKEN` | unset | The GitHub token of the merge request actions (SF-048): a fine-grained token on the repository with Pull requests read and write, Contents read and write (write for `sf mr merge` and the deletion of the merged branch), Checks read for `sf mr status`; for a workspace with `task_source` (section Workspace registry), also Metadata read (the repository's default branch, a collaborator's permission) and Issues read (the issues and their blockers). Sent only as `Authorization: Bearer <token>` to `https://api.github.com`. Unset turns the actions off for workspaces on `github.com`, saying so. |
 | `SF_GITLAB_TOKEN` | unset | The GitLab token (scope `api`) of the merge request actions, sent only as `Authorization: Bearer <token>` to the GitLab API of `gitlab.com` or of the host of `SF_GITLAB_URL`, never to another host. A read-only token (`read_api`) is enough for `sf mr status` (Refresh MR status, which also finds a merge request you opened yourself), `sf mr list` and `sf mr comments`; Create merge request and Merge need `api`. Unset turns the actions off for GitLab workspaces. |
 | `SF_GITLAB_URL` | unset (`https://gitlab.com/api/v4` for `gitlab.com`) | Required for a self-hosted GitLab: its API base, such as `https://git.example.com/api/v4` (`http` only on loopback, so the token never travels in cleartext: any other `http` URL is refused at start). Without it, a host other than `github.com` and `gitlab.com` is refused (`mr_host_unsupported`, naming the URL to set). Set, the GitLab token goes to this URL only, and only for workspaces whose origin is on its host name; other hosts, `gitlab.com` included, are refused (`mr_host_unsupported`). |
 | `SF_GITHUB_API` | `https://api.github.com` | Tests only: the fake GitHub on loopback (`127.0.0.1`, `localhost` or `[::1]`); any other host is refused at start. |
@@ -7043,13 +7043,26 @@ file to set it (`sf workspace add` and the dashboard's form do not show it; the 
 `sf workspace list` shows it; it is read at each run. The
 optional `issue_import` (`{on, prefixes, site, hook}`, section Issue import) lets the factory
 read the workspace's Jira issues; edit the file to set it (the Edit keeps it); it is read at
-each read. The optional `rules_skip` (SF-059: a list of globs) names the
+each read. The optional `task_source` (GHA-20: `{kind, prefix, labels?}`) names the workspace's
+GitHub repository's issues as its tickets: `kind` is `"github-issues"` (without the key, the Task
+files are the source, as always); `prefix` is a ticket key prefix as `issue_import`'s (`A-Z`, then
+up to 19 of `A-Z`, `0-9` and `_`), and an issue's ticket key is `<prefix>-<number>`; `labels` is
+optional, each of its optional keys a GitHub label name: `ready` (default `ready-for-agent`),
+`working` (`agent:working`), `needs_you` (`agent:needs-you`), `in_review` (`agent:in-review`) and
+`review_claude` (`review:claude`). A label name is 1 to 50 characters, without a comma, a control
+character or a space at either end, and the five names, after the defaults, must differ even
+when compared case-insensitively; an unknown `kind` or field, a bad prefix or a bad or repeated
+label makes the file invalid (`registry_invalid`, naming the path). The file keeps what you wrote
+(the defaults are filled in on reading only). The repository is the checkout's `origin` on
+`github.com`, read through `SF_GITHUB_TOKEN` (section Environment); nothing uses the key yet beyond
+reading it. Edit the file to set it (the Edit keeps it); it is read at each use. An older factory
+refuses a registry with the key as invalid. The optional `rules_skip` (SF-059: a list of globs) names the
 repository rule files not given to the agents (section Coding rules); edit the file to set it.
 The optional `description`, `app` and `digest: {track, my_work}`, and the top-level `digest`
 settings, are the morning digest's (SF-103, section Morning digest); the optional top-level
 `explain: {on, language, model}` is the stop explanations' (SF-106, section Stop explanations). The Workspaces drawer's Edit
 changes an existing workspace's path, description, app, hand-over, colour, label and digest switches (the
-name stays; `work_checkout`, `rules_skip`, `guard`, `test_command`, `last_review_skill`, `notify`, `auto_queue`, `auto_planner` and `issue_import` are kept): its body has every field, `""` removes the
+name stays; `work_checkout`, `rules_skip`, `guard`, `test_command`, `last_review_skill`, `notify`, `auto_queue`, `auto_planner`, `issue_import` and `task_source` are kept): its body has every field, `""` removes the
 description, the app and the label, `"default"` the handoff, `"auto"` the color, and a body without
 `label` keeps the label; the path is checked as Add checks it, and a path change while the workspace has a live job is `workspace_busy`.
 
