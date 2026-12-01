@@ -17,12 +17,69 @@ lock check and the process checks read `/proc`). Other systems are not tested.
 | **Git push access** | an SSH key or credential helper that can push to your repository's `origin` | Approve and the merge request actions; the factory runs `git push origin <branch>` with your own Git setup | `git push --dry-run` in your checkout |
 | **Claude Code and its login** | the Agent SDK pinned in `factory/package.json` (`@anthropic-ai/claude-agent-sdk`) brings its own Claude Code binary; install the `claude` CLI to log in | the Implementer, the Claude review, the Task check | `claude` starts and is logged in (`/login` once) |
 | **The agents' skills** | `implement`, `tdd`, `code-review`, `grilling` and `prototype`, installed with the `skills` tool | the Implementer's `/implement`, the reviewers' and the planning method (below) | `ls ~/.agents/skills ~/.agents/.skill-lock.json` |
-| **The sandbox's tools** | bubblewrap and socat (what Claude Code's sandbox needs on Linux) | every agent session (else `sandbox_unavailable`) | `bwrap --version`, `socat -V` |
+| **The sandbox's tools** | bubblewrap and socat (what Claude Code's sandbox needs on Linux) | every agent session (else `sandbox_unavailable`); on Ubuntu 24.04 and later, see [below](#ubuntu-2404-and-later-user-namespaces) | `bwrap --version`, `socat -V` |
 | **Codex CLI and its login** | a current Codex CLI (`codex exec` with `--output-schema`) signed in with your ChatGPT account (`codex login`); no API key | the Codex gate; without it the gate is off and the Claude review decides | `codex --version`, `codex login status` |
 | **GitHub or GitLab token** | optional | the factory opening and merging merge requests (`sf mr …`); not needed to push | [Configuration](configuration.md#push-and-merge-request-providers) |
 | **tunnel-client** | v0.0.18 (OpenAI's Secure MCP Tunnel) | planning with ChatGPT only | `tunnel-client --version`; see the [connection runbook](../runbooks/chatgpt-connection.md) |
 | **notify-send**, **xdg-open** | optional (`libnotify`, `xdg-utils`) | desktop notifications; opening the dashboard | `command -v notify-send xdg-open` |
 | **Playwright's Chromium** | the Playwright pinned in `factory/package.json` | only the dashboard's browser tests (`npm run browsers` once) | |
+
+### Ubuntu 24.04 and later: user namespaces
+
+This applies only to Ubuntu 24.04 and later; on other systems the sandbox needs none of it.
+
+**Why.** An agent's Claude Code runs inside the factory's bubblewrap wrapper, and Claude Code's own
+sandbox starts bubblewrap again inside it. Ubuntu restricts unprivileged user namespaces through
+AppArmor (`kernel.apparmor_restrict_unprivileged_userns=1`) and confines `bwrap` with the profile
+`bwrap-userns-restrict`, so a bubblewrap started inside another cannot create its namespaces.
+
+**The symptom.** `sf smoke` fails at its Sandbox step, and jobs stop with `sandbox_unavailable`.
+
+**How to check.**
+
+```sh
+sysctl kernel.apparmor_restrict_unprivileged_userns   # 1 means restricted
+sudo aa-status | grep bwrap                           # bwrap-userns-restrict listed: the profile is loaded
+```
+
+**What the change opens.** Every program of every user on the machine can create unprivileged user
+namespaces again, as on Ubuntu before 23.10 and on most other distributions. Ubuntu restricts them
+because they expose more of the kernel to unprivileged code, and kernel bugs reachable that way
+have been used to gain root. The change is host-wide, not limited to the factory. Make it only on a
+machine where you accept that, such as your own workstation. [Security](../SECURITY.md#open) lists
+it as open.
+
+**The changes.** The setting, in its own file, always applies:
+
+```sh
+echo 'kernel.apparmor_restrict_unprivileged_userns=0' | sudo tee /etc/sysctl.d/60-sf-userns.conf
+sudo sysctl --system
+```
+
+The profile change applies only when `sudo aa-status` lists `bwrap-userns-restrict`; skip it
+otherwise:
+
+```sh
+sudo ln -s /etc/apparmor.d/bwrap-userns-restrict /etc/apparmor.d/disable/
+sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict
+```
+
+Then run `sf smoke` again; its Sandbox step should pass. The factory never runs these commands
+itself: no `sf` command changes the host's settings.
+
+**How to undo.** Delete the file and restore the setting:
+
+```sh
+sudo rm /etc/sysctl.d/60-sf-userns.conf
+sudo sysctl kernel.apparmor_restrict_unprivileged_userns=1
+```
+
+and, only if you disabled the profile, remove the link and load the profile again:
+
+```sh
+sudo rm /etc/apparmor.d/disable/bwrap-userns-restrict
+sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+```
 
 ### The agents' skills
 
