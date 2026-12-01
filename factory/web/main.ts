@@ -65,6 +65,7 @@ function openStream(): void {
     state.jobLandsAfter = Array.isArray(data.job_lands_after) ? data.job_lands_after : [];
     state.chains = Array.isArray(data.chains) ? data.chains : [];
     state.queue = data.queue !== null && typeof data.queue === 'object' ? data.queue : null;
+    takeDiscovery(data);
     renderSetup();
     openAwaitedTicket();
     if (ui.job !== null) {

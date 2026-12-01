@@ -116,6 +116,22 @@ test('parseRegistry, resolveWorkspace and editedEntry (SF-234): auto_queue is tr
   assert.deepEqual(editedEntry({ read_checkout: '/srv/a', auto_queue: true }, edit), { read_checkout: '/srv/b', auto_queue: true });
 });
 
+test('parseRegistry and resolveWorkspace: max_running is a whole number 1 to 20, any other value refused; maxRunning only when set; the Edit keeps it', async () => {
+  for (const maxRunning of [1, 20]) {
+    assert.deepEqual(parseRegistry(JSON.stringify({ workspaces: { app: { read_checkout: '/srv/app', max_running: maxRunning } } })).workspaces.app, { read_checkout: '/srv/app', max_running: maxRunning });
+  }
+  for (const maxRunning of [0, 21, 1.5, '1', null]) {
+    invalid(JSON.stringify({ workspaces: { app: { read_checkout: '/srv/app', max_running: maxRunning } } }));
+  }
+  assert.throws(() => parseRegistry(JSON.stringify({ workspaces: { app: { read_checkout: '/srv/app', max_running: 0 } } })), /workspaces\.app\.max_running/);
+  const dir = join(temp, 'resolve-max-running');
+  await saveRegistry({ workspaces: { one: { read_checkout: repo, max_running: 1 }, unset: { read_checkout: repo } } }, dir);
+  assert.deepEqual(await resolveWorkspace('one', dir), { name: 'one', readCheckout: repo, workCheckout: repo, maxRunning: 1 });
+  assert.deepEqual(await resolveWorkspace('unset', dir), { name: 'unset', readCheckout: repo, workCheckout: repo });
+  const edit = { read_checkout: '/srv/b', description: '', app: '', handoff: 'default', color: 'auto', digest: { track: false, my_work: false } } as const;
+  assert.deepEqual(editedEntry({ read_checkout: '/srv/a', max_running: 2 }, edit), { read_checkout: '/srv/b', max_running: 2 });
+});
+
 test('parseRegistry, resolveWorkspace and editedEntry (SF-301): auto_planner is true or false, any other value refused; autoPlanner only when true; the Edit keeps it', async () => {
   for (const autoPlanner of [true, false]) {
     assert.deepEqual(parseRegistry(JSON.stringify({ workspaces: { app: { read_checkout: '/srv/app', auto_planner: autoPlanner } } })).workspaces.app, { read_checkout: '/srv/app', auto_planner: autoPlanner });

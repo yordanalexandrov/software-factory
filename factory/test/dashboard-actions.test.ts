@@ -6,18 +6,19 @@
 // The job and queue routes are those of POST_ROUTES (SF-139, src/dashboard-routes.ts): the tests
 // iterate over the table, each route with a body it takes and the call it makes.
 import assert from 'node:assert/strict';
-import { mkdir, readFile, rm, stat } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { connect } from 'node:net';
 import { join, resolve } from 'node:path';
 import { mock, test } from 'node:test';
 import { socketCommand } from '../src/commands.js';
-import { DASHBOARD_SCRIPTS, MAX_ACTION_BODY_BYTES, startDashboard } from '../src/dashboard.js';
+import { DASHBOARD_SCRIPTS, MAX_ACTION_BODY_BYTES, startDashboard, ticketsPayload } from '../src/dashboard.js';
 import { MAX_MR_BODY_BYTES, openWhileUpdating, POST_ROUTES, type PostRoute, type RouteName } from '../src/dashboard-routes.js';
 import { FactoryError } from '../src/errors.js';
 import { JobStore } from '../src/jobs.js';
 import type { DashboardQueue } from '../src/dashboard.js';
 import type { QueueView } from '../src/queue.js';
+import { saveRegistry } from '../src/registry.js';
 import { act, CSP, fakeActions, fakeSetup, fetchRaw, openStream, type Reply, ticketRow, workspaceRow } from './support/dashboard-client.js';
 import { fixture, withDashboard } from './support/dashboard-state.js';
 import { call, fakeLog, git, newEnv, newRepo, putTask, refused, script, serve, stop, waitFor, jobPrompt } from './support/harness.js';
@@ -638,6 +639,74 @@ function fakeQueue(view: QueueView): DashboardQueue & { calls: unknown[][]; answ
   };
   return fake;
 }
+
+test('tickets payload: GitHub rows of discovery.json and the queue (none for a live job), their source and queue fields, queue_hold from source_reason and workspace_limit, discovery without logins; without discovery.json, discovery [] and file rows as before plus queue_hold', async () => {
+  const env = await newEnv('dash-payload-github');
+  await saveRegistry({ workspaces: { app: { read_checkout: '/srv/app' }, gh: { read_checkout: '/srv/gh', task_source: { kind: 'github-issues', prefix: 'EL' } } } }, env.config);
+  const saved = { state: process.env.SF_STATE_DIR, config: process.env.SF_CONFIG_DIR };
+  process.env.SF_STATE_DIR = env.state;
+  process.env.SF_CONFIG_DIR = env.config;
+  try {
+    const row = { position: 1, queued_at: '2026-11-20T10:00:00.000Z', waits_for: [], force: false, plan_reason: null, retry: null, source_reason: null, workspace_limit: null };
+    const view: QueueView = {
+      max_running: 3, running: 1, held: false, hold_reason: null, on_limit: 'resume-then-queue', limit_hold: null, errors: [], next: null,
+      entries: [
+        { ...row, workspace: 'gh', ticket: 'EL-1', source_reason: 'waits for acme/lib#9' },
+        { ...row, position: 2, workspace: 'gh', ticket: 'EL-3', workspace_limit: 1 },
+        { ...row, position: 3, workspace: 'app', ticket: 'T-5', workspace_limit: 2 },
+      ],
+    };
+    const setup = fakeSetup([workspaceRow('app')], [ticketRow('app', 'T-5', 'Five', false), ticketRow('app', 'T-6', 'Six', false)]);
+    // Without discovery.json: no GitHub row of it, discovery [], file rows with queue_hold only added.
+    const before = await ticketsPayload(setup, undefined, fakeQueue(view));
+    assert.deepEqual(before.discovery, []);
+    const fileKeys = ['workspace', 'ticket', 'title', 'base', 'draft', 'request', 'owner', 'planning_chat', 'job', 'lands_after', 'attachments', 'conversation', 'queue_position', 'queue_error', 'queue_reason', 'queue_force', 'queue_retry', 'queue_hold'];
+    assert.deepEqual(Object.keys(before.tickets[1]!).sort(), [...fileKeys].sort());
+    assert.deepEqual(before.tickets.map((ticket) => [ticket.workspace, ticket.ticket, ticket.queue_hold]), [
+      ['app', 'T-5', 'waits: app runs its limit of 2'], ['app', 'T-6', null], ['gh', 'EL-1', 'waits for acme/lib#9'], ['gh', 'EL-3', 'waits: gh runs its limit of 1'],
+    ]);
+
+    await mkdir(env.state, { recursive: true });
+    const ticketOf = (number: number, title: string) => ({ ticket: `EL-${number}`, number, title, url: `https://github.com/acme/app/issues/${number}`, created_at: '2026-11-01T10:00:00Z' });
+    await writeFile(join(env.state, 'discovery.json'), JSON.stringify({
+      version: 1,
+      workspaces: {
+        gh: {
+          last_at: '2026-11-20T10:02:00.000Z', ok_at: '2026-11-20T10:02:00.000Z', error: null, next_at: '2026-11-20T10:04:00.000Z',
+          tickets: [ticketOf(1, 'Issue one'), ticketOf(2, 'Issue two')], ignored: [{ number: 4, author: 'mallory', url: 'https://github.com/acme/app/issues/4' }],
+        },
+      },
+    }));
+    // EL-2 has a live job: its card is the job's, no ticket row.
+    const jobs = new JobStore(env.state);
+    await jobs.write({
+      workspace: 'gh', ticket: 'EL-2', branch: 'b', base: 'main', continues: null, builds_on: null, builds_on_commit: null, base_commit: null, state: 'working', worktree: null, prepared_commit: null,
+      iteration: 0, fixes: 0, gate_fixes: 0, gate_tokens: 0, session_id: null, mr: null, target_commit: null, mr_attempts: 0, mr_conflict_turn: false, created_at: '2026-11-20T10:00:00.000Z', updated_at: '2026-11-20T10:00:00.000Z',
+    });
+    const payload = await ticketsPayload(setup, undefined, fakeQueue(view));
+    assert.deepEqual(payload.tickets.map((ticket) => `${ticket.workspace}/${ticket.ticket}`), ['app/T-5', 'app/T-6', 'gh/EL-1', 'gh/EL-3']);
+    assert.equal('source' in payload.tickets[0]!, false);
+    const el1 = payload.tickets[2]!;
+    assert.deepEqual([el1.title, el1.base, el1.draft, el1.job, el1.owner, el1.source, el1.queue_position, el1.queue_hold, el1.queue_reason], [
+      'Issue one', '', false, null, 'chatgpt', { kind: 'github-issues', number: 1, url: 'https://github.com/acme/app/issues/1' }, 1, 'waits for acme/lib#9', null,
+    ]);
+    const el3 = payload.tickets[3]!;
+    assert.deepEqual([el3.title, el3.source, el3.queue_hold], ['EL-3', { kind: 'github-issues', number: 3, url: null }, 'waits: gh runs its limit of 1']);
+    assert.deepEqual(payload.discovery, [{
+      workspace: 'gh', last_at: '2026-11-20T10:02:00.000Z', ok_at: '2026-11-20T10:02:00.000Z', error: null, next_at: '2026-11-20T10:04:00.000Z', ready: 2,
+      ignored: [{ number: 4, url: 'https://github.com/acme/app/issues/4' }],
+    }]);
+    assert.doesNotMatch(JSON.stringify(payload), /mallory/);
+  } finally {
+    for (const [name, value] of [['SF_STATE_DIR', saved.state], ['SF_CONFIG_DIR', saved.config]] as const) {
+      if (value === undefined) {
+        delete process.env[name];
+      } else {
+        process.env[name] = value;
+      }
+    }
+  }
+});
 
 test('dashboard queue (SF-071, SF-072, SF-086): the eight POST routes with strict bodies, one queue call each, its refusals mapped, the pages refreshed; the tickets payload carries the queue and the plan reason; none without a queue', async () => {
   const view: QueueView = {

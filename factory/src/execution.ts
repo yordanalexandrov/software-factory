@@ -182,8 +182,9 @@ export class Execution implements RunnerWork {
     return this.#parts.start.ensureResumable();
   }
 
-  start(workspaceName: string, ticket: string, { queued = false }: { queued?: boolean } = {}): Promise<{ branch: string; state: JobState; check_after_minutes: number; worktree: string }> {
-    return this.#parts.start.start(workspaceName, ticket, { queued });
+  // checkSha256: the run queue's start of a GitHub ticket, bound to the check sha256 its last look approved.
+  start(workspaceName: string, ticket: string, { queued = false, checkSha256 }: { queued?: boolean; checkSha256?: string } = {}): Promise<{ branch: string; state: JobState; check_after_minutes: number; worktree: string }> {
+    return this.#parts.start.start(workspaceName, ticket, { queued, ...(checkSha256 !== undefined ? { checkSha256 } : {}) });
   }
 
   fetchBase(workspaceName: string, base: string): Promise<void> {

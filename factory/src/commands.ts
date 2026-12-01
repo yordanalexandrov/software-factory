@@ -479,7 +479,10 @@ function queueLines(view: QueueView): string[] {
     const plan = entry.force ? '  forced (Start anyway)' : entry.plan_reason !== null ? `  ${entry.plan_reason}` : '';
     // The next try of a start that could not fetch, HH:MM of the local time.
     const retry = entry.retry !== null ? `  start failed (${entry.retry.code}); next try ${localTime(entry.retry.at)?.slice(11, 16) ?? entry.retry.at}` : '';
-    lines.push(`  ${entry.position}. ${ref(entry)}${waits !== '' ? `  waits for ${waits}` : ''}${retry}${plan}`);
+    // What else holds a GitHub ticket, and the workspace's own limit while it holds the entry.
+    const source = typeof entry.source_reason === 'string' ? `  ${entry.source_reason}` : '';
+    const limit = typeof entry.workspace_limit === 'number' ? `  waits: ${entry.workspace} runs its limit of ${entry.workspace_limit}` : '';
+    lines.push(`  ${entry.position}. ${ref(entry)}${waits !== '' ? `  waits for ${waits}` : ''}${source}${limit}${retry}${plan}`);
   }
   if (view.errors.length > 0) {
     lines.push('start failed:');

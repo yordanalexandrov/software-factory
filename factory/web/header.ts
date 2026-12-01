@@ -4,8 +4,9 @@
 // marked while their view is shown), the workspace select, the factory pill and New ticket; below
 // 1100 px a second row holds a page select and the workspace select (app.css). The pill's dot, words and popover
 // with the checks are health.js's; this file gives the pill its running count and fills the
-// popover's run queue part (the run limit's stepper, the queue's status and the rule at a usage
-// limit's reset), which shows only when the tickets payload carries the queue. A classic script,
+// popover's run queue part (the run limit's stepper, the queue's status, the GitHub workspaces'
+// discovery lines of board-github.js and the rule at a usage limit's reset), which shows only when
+// the tickets payload carries the queue. A classic script,
 // loaded in order with defer, sharing the page's globals with the others. This file has no import
 // or export on purpose: the compiler keeps it a script, so its top-level names stay the page's
 // globals.
@@ -125,6 +126,8 @@ function renderRunQueue(): void {
     : queue.held
       ? `Queue held${queue.hold_reason ? `: ${queue.hold_reason}` : ''} · ${queue.running} running`
       : `${queue.running} running · ${free} slot${free === 1 ? '' : 's'} free · next: ${queue.next?.ticket ?? 'nothing ready'}`;
+  // Each GitHub workspace's last discovery round and the issues it ignored (board-github.js).
+  renderDiscovery();
   const busyRule = state.setupPending.has('queue:rule');
   for (const rule of ON_LIMIT_RULES) {
     const input = byIdAs(`rule-${rule}`, 'input');

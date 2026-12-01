@@ -199,6 +199,42 @@ test('the scheduler fills the free slots in queue order, across workspaces, and 
   assert.deepEqual([view.max_running, view.running, view.next, view.entries], [2, 2, null, []]);
 });
 
+test('a workspace\'s max_running: its second ticket waits for its first job to leave the running states, another workspace\'s ticket behind them starts meanwhile, a job started by hand counts', TIMEOUT, async () => {
+  const w = await world('queue-workspace-limit', { web: true });
+  const registry = await loadRegistry(w.env.config);
+  registry.workspaces.app!.max_running = 1;
+  await saveRegistry(registry, w.env.config);
+  for (const ticket of ['A-1', 'A-2']) {
+    await plan(w, ticket);
+  }
+  await plan(w, 'W-1', { workspace: 'web' });
+  await w.queue.hold();
+  for (const [workspace, ticket] of [['app', 'A-1'], ['app', 'A-2'], ['web', 'W-1']] as const) {
+    await w.queue.add(workspace, ticket);
+  }
+  await w.queue.release();
+  await w.queue.idle();
+  assert.deepEqual(w.execution.starts, ['app/A-1', 'web/W-1']);
+  let view = await w.queue.view();
+  assert.deepEqual(view.entries.map((row) => [row.ticket, row.workspace_limit, row.source_reason]), [['A-2', 1, null]]);
+  assert.equal(view.next, null);
+  assert.ok(answerLines(COMMANDS.queueList, view as unknown as Record<string, unknown>, {}).lines.includes('  1. app/A-2  waits: app runs its limit of 1'));
+  // A job of app started by hand goes past the limit: the queue neither refuses nor stops it, and it
+  // counts. A-1 leaves the running states, A-9 still runs: A-2 still waits.
+  await w.jobs.write(jobRecord('app', 'A-9', 'working'));
+  await settle(w.queue);
+  assert.equal((await w.jobs.read('app', 'A-9'))?.state, 'working');
+  await setState(w, 'app', 'A-1', 'ready_for_human_review');
+  await settle(w.queue);
+  assert.deepEqual(w.execution.starts, ['app/A-1', 'web/W-1']);
+  // The job by hand ends: A-2 starts.
+  await setState(w, 'app', 'A-9', 'aborted');
+  await settle(w.queue);
+  assert.deepEqual(w.execution.starts, ['app/A-1', 'web/W-1', 'app/A-2']);
+  view = await w.queue.view();
+  assert.deepEqual(view.entries, []);
+});
+
 test('SF-233: a ticket with builds_on waits, as a lands_after one, while the ticket it builds on works, and starts once that one is ready_for_human_review with a prepared commit, or merged', TIMEOUT, async () => {
   const w = await world('queue-builds-on');
   await plan(w, 'B-1');

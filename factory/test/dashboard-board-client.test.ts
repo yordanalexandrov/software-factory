@@ -2512,3 +2512,88 @@ test('board client (SF-226): a ticket Create & plan made while the home is shown
   await page.flush();
   assert.deepEqual([page.location.hash, page.$('ticket').hidden], ['#app/N-1/ticket', false]);
 });
+
+// A GitHub ticket's row as the tickets payload sends it.
+const githubTicket = (key: string, number: number, extra: Record<string, unknown> = {}) => ticket(key, {
+  base: '', owner: 'chatgpt', planning_chat: null, lands_after: [], attachments: [], queue_error: null, queue_reason: null, queue_force: false, queue_hold: null,
+  source: { kind: 'github-issues', number, url: `https://github.com/acme/app/issues/${number}` }, ...extra,
+});
+
+test('board client: a GitHub card links its issue (new tab, noopener) in place of the Task button and has no ⋯ menu; its hold line has no Start anyway; it moves, removes and adds like a file card; a file card is unchanged', async () => {
+  const tickets = [
+    githubTicket('gh/EL-5', 5, { title: 'Fix <b>it</b>', queue_position: 1, queue_hold: 'waits for acme/lib#9', queue_reason: 'plan not checked' }),
+    githubTicket('gh/EL-6', 6, { queue_position: 2 }),
+    githubTicket('gh/EL-7', 7, { queue_position: null, source: { kind: 'github-issues', number: 7, url: 'https://evil.example/issues/7' } }),
+    ticket('app/T-2', { queue_position: 3, queue_error: null, queue_hold: 'waits: app runs its limit of 1' }),
+    ticket('app/T-3', { queue_position: null, queue_error: null }),
+  ];
+  const page = await openQueue(tickets);
+  const github = card(page, 'gh/EL-5');
+  const link = github.all().find((element) => element.tagName === 'A' && element.textContent === 'Issue #5')!;
+  assert.deepEqual([link.href, link.target, link.rel], ['https://github.com/acme/app/issues/5', '_blank', 'noopener noreferrer']);
+  assert.equal(button(github, 'Task'), undefined);
+  assert.equal(button(github, '⋯'), undefined);
+  assert.equal(github.all().some((element) => element.classList.contains('more') || element.classList.contains('cmenu')), false);
+  assert.ok(part(card(page, 'app/T-3'), 'cmenu'));
+  // The title from GitHub is text.
+  assert.equal(part(github, 'title')!.textContent, 'Fix <b>it</b>');
+  assert.equal(part(github, 'title')!.children.some((child) => (child as FakeElement).tagName === 'B'), false);
+  // The hold line, without Start anyway for it; the plan hold keeps its own Start anyway.
+  assert.equal(part(github, 'qhold')!.textContent, 'waits for acme/lib#9');
+  assert.equal(part(github, 'qhold')!.classList.contains('waits'), true);
+  assert.equal(button(card(page, 'gh/EL-6'), 'Start anyway'), undefined);
+  assert.equal(part(card(page, 'gh/EL-6'), 'qhold'), undefined);
+  // A page off github.com gives no link.
+  assert.equal(card(page, 'gh/EL-7').all().some((element) => element.tagName === 'A'), false);
+  // A file card: Task and the ⋯ menu as before, no issue link; its hold line shows too.
+  const file = card(page, 'app/T-3');
+  assert.ok(button(file, 'Task'));
+  assert.equal(file.all().some((element) => element.tagName === 'A'), false);
+  assert.equal(part(card(page, 'app/T-2'), 'qhold')!.textContent, 'waits: app runs its limit of 1');
+  assert.equal(button(card(page, 'app/T-2'), 'Start anyway'), undefined);
+  // Moves, removes and adds like a file card.
+  assert.deepEqual(queueItems(page).filter((item) => item[0]?.startsWith('gh/') === true).map((item) => item.slice(0, 2)), [['gh/EL-5', '1'], ['gh/EL-6', '2'], ['gh/EL-7', '-']]);
+  card(page, 'gh/EL-6').focus();
+  page.key('ArrowUp', { altKey: true });
+  await page.flush();
+  button(card(page, 'gh/EL-5'), 'Remove from queue')!.click();
+  await page.flush();
+  button(card(page, 'gh/EL-7'), 'Add to queue')!.click();
+  await page.flush();
+  assert.deepEqual(posts(page).map((request) => [request.path, request.body]), [
+    ['api/queue/move', '{"workspace":"gh","ticket":"EL-6","to":1}'], ['api/queue/remove', '{"workspace":"gh","ticket":"EL-5"}'], ['api/queue/add', '{"workspace":"gh","ticket":"EL-7"}'],
+  ]);
+});
+
+test('board client: the popover tells each GitHub workspace\'s discovery, its failure with the next try and the ignored issues linked; nothing without the queue', async () => {
+  const hhmm = (iso: string): string => {
+    const date = new Date(iso);
+    return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+  };
+  const discovery = [
+    { workspace: 'gh', last_at: '2026-11-20T10:02:00.000Z', ok_at: '2026-11-20T10:02:00.000Z', error: null, next_at: '2026-11-20T10:04:00.000Z', ready: 3, ignored: [
+      { number: 3, url: 'https://github.com/acme/app/issues/3' }, { number: 9, url: 'https://evil.example/9' },
+    ] },
+    { workspace: 'gh2', last_at: '2026-11-20T10:02:00.000Z', ok_at: null, error: { code: 'source_read_failed', message: 'HTTP <500>' }, next_at: '2026-11-20T10:06:00.000Z', ready: 0, ignored: [] },
+  ];
+  const page = await openBoard([job('T-1', 'working')], []);
+  page.streams.at(-1)!.emit('tickets', { tickets: [], archived: [], queue: null, discovery });
+  await page.flush();
+  assert.equal(page.document.getElementById('qdiscovery'), null);
+  page.streams.at(-1)!.emit('tickets', { tickets: [], archived: [], queue: QUEUE, discovery });
+  await page.flush();
+  const box = page.$('qdiscovery');
+  assert.equal(box.closest('#qctl'), page.$('qctl'));
+  assert.deepEqual(box.children.map((child) => child.textContent), [
+    `gh: 3 ready issues, looked at ${hhmm('2026-11-20T10:02:00.000Z')}`,
+    'gh: issues #3, #9 are labelled ready but their author has no write access',
+    `gh2: discovery failed (HTTP <500>), next try ${hhmm('2026-11-20T10:06:00.000Z')}`,
+  ]);
+  const links = box.all().filter((element) => element.tagName === 'A');
+  assert.deepEqual(links.map((element) => [element.textContent, element.href, element.target, element.rel]), [['#3', 'https://github.com/acme/app/issues/3', '_blank', 'noopener noreferrer']]);
+  assert.equal(box.all().some((element) => element.tagName !== 'DIV' && element.tagName !== 'A' && element.tagName !== 'SPAN'), false);
+  // Without the queue again: the part is hidden with the rest.
+  page.streams.at(-1)!.emit('tickets', { tickets: [], archived: [], queue: null, discovery });
+  await page.flush();
+  assert.equal(page.$('qctl').hidden, true);
+});

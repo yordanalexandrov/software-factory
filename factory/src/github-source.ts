@@ -10,9 +10,11 @@
 // taskSourceFor (task-source.ts) returns this source for a workspace with task_source. A job's
 // Task is frozen at Start (beginJob) in the job's source.json (job-source.ts), found through the
 // state directory, never through issue text: readJobTask, projectJobTask and appendFix work on it
-// alone, with no request to GitHub, and the issue is never written.
+// alone, with no request to GitHub, and the issue is never written. beginJob also records the
+// attempt's claim (claims.ts), which keeps the factory from starting the issue again by itself.
 import { createHash } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
+import { ClaimStore } from './claims.js';
 import { stateDir } from './config.js';
 import { FactoryError } from './errors.js';
 import { type ForgeSettings, forgeSettings } from './forge.js';
@@ -103,6 +105,7 @@ export class GithubIssueSource implements TaskSource {
   readonly #forge: ForgeSettings;
   readonly #now: () => number;
   readonly #jobs: JobStore;
+  readonly #claims: ClaimStore;
   readonly #key: RegExp;
   #client: Promise<GithubIssueClient> | undefined;
   readonly #cache = new Map<string, CacheEntry<unknown>>();
@@ -116,6 +119,7 @@ export class GithubIssueSource implements TaskSource {
     this.#forge = options.forge ?? forgeSettings(process.env);
     this.#now = options.now ?? Date.now;
     this.#jobs = new JobStore(options.stateDir ?? stateDir(process.env));
+    this.#claims = new ClaimStore(options.stateDir ?? stateDir(process.env));
     // The prefix is A-Z, 0-9 and _ (registry.ts): nothing to escape.
     this.#key = new RegExp(`^${this.#settings.prefix}-([1-9][0-9]{0,9})$`);
   }
@@ -129,10 +133,11 @@ export class GithubIssueSource implements TaskSource {
     return match === null ? undefined : Number(match[1]);
   }
 
-  // The issue's record and, when it is ready, its Task text.
-  async issueTask(ticket: string): Promise<IssueTask> {
+  // The issue's record and, when it is ready, its Task text. fresh: read past the cache, which keeps
+  // the new answer.
+  async issueTask(ticket: string, options: { fresh?: boolean } = {}): Promise<IssueTask> {
     const number = this.#number(ticket);
-    return this.#cached(`issue:${number}`, () => this.#readIssueTask(ticket, number));
+    return this.#cached(`issue:${number}`, () => this.#readIssueTask(ticket, number), options.fresh === true);
   }
 
   async read(ticket: string, options: { archived?: boolean } = {}): Promise<string> {
@@ -161,6 +166,12 @@ export class GithubIssueSource implements TaskSource {
     const dir = this.#jobs.dir(this.#workspace.name, ticket);
     await mkdir(dir, { recursive: true, mode: 0o700 });
     await serialized(() => writeJobSource(dir, { version: 1, kind: 'github-issues', ticket, issue: number, fingerprint, text: content, fixes: [] }));
+    // The attempt's claim, with the job's created_at: a start by hand counts as an attempt too.
+    const job = await this.#jobs.read(this.#workspace.name, ticket);
+    if (job === undefined) {
+      throw new FactoryError('job_not_found', `The job of ${this.#workspace.name}/${ticket} has no record to claim the issue for.`);
+    }
+    await this.#claims.begin({ workspace: this.#workspace.name, ticket, issue: number, fingerprint, jobCreatedAt: job.created_at });
   }
 
   // The job's effective Task (its frozen text and Fix sections); a key of another form is
@@ -236,13 +247,14 @@ export class GithubIssueSource implements TaskSource {
     return { tickets, ignored };
   }
 
-  // The issue's blockers; those of the workspace's own repository carry their ticket.
-  async blockers(ticket: string): Promise<SourceBlocker[]> {
+  // The issue's blockers; those of the workspace's own repository carry their ticket. fresh: read
+  // past the cache, which keeps the new answer.
+  async blockers(ticket: string, options: { fresh?: boolean } = {}): Promise<SourceBlocker[]> {
     const number = this.#number(ticket);
     return this.#cached(`blockers:${number}`, async () => {
       const blockers = await (await this.#clientOf()).blockers(number);
       return blockers.map((blocker) => (blocker.sameRepository ? { ...blocker, ticket: this.ticketOf(blocker.number) } : blocker));
-    });
+    }, options.fresh === true);
   }
 
   #number(ticket: string): number {
@@ -268,9 +280,10 @@ export class GithubIssueSource implements TaskSource {
   }
 
   // A read kept READ_CACHE_MS after it succeeded and shared while in progress; a failure is not kept.
-  #cached<T>(key: string, read: () => Promise<T>): Promise<T> {
+  // past: a new read whatever the cache holds, kept in its place.
+  #cached<T>(key: string, read: () => Promise<T>, past = false): Promise<T> {
     const entry = this.#cache.get(key) as CacheEntry<T> | undefined;
-    if (entry !== undefined && (entry.at === undefined || this.#now() - entry.at < READ_CACHE_MS)) {
+    if (!past && entry !== undefined && (entry.at === undefined || this.#now() - entry.at < READ_CACHE_MS)) {
       return entry.promise;
     }
     const fresh: CacheEntry<T> = { promise: read() };
@@ -308,7 +321,7 @@ export class GithubIssueSource implements TaskSource {
   #taskText(ticket: string, issue: GithubIssue, base: string, fingerprint: string, review: boolean): string {
     const redactor = new Redactor({ cwd: this.#workspace.readCheckout });
     const clean = (text: string): string => cleanIssueText(text, (value) => redactor.freeText(value));
-    const title = cutUnits(oneLine(clean(issue.title)), MAX_TITLE_CHARS) || ticket;
+    const title = issueTitle(this.#workspace, issue.title, ticket, redactor);
     const body = clean(issue.body).trim().replace(FACTORY_HEADING, '$1\\$2');
     const front = [
       '---', `ticket: ${ticket}`, `title: ${frontTitle(title, ticket)}`, `base: ${frontValue(base)}`, `issue: ${issue.number}`, `fingerprint: ${fingerprint}`,
@@ -344,6 +357,12 @@ export class GithubIssueSource implements TaskSource {
     }
     return `${front}${block}\n`;
   }
+}
+
+// An issue's title as its Task holds it: cleaned and redacted as an imported issue, on one line,
+// cut to MAX_TITLE_CHARS; the ticket when nothing is left.
+export function issueTitle(workspace: Workspace, title: string, ticket: string, redactor = new Redactor({ cwd: workspace.readCheckout })): string {
+  return cutUnits(oneLine(cleanIssueText(title, (value) => redactor.freeText(value))), MAX_TITLE_CHARS) || ticket;
 }
 
 // The title as a front-matter value: without # (parseFrontMatter drops " #..."), trimmed, and the

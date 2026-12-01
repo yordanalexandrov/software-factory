@@ -528,5 +528,7 @@ export async function planCheck(checks: Pick<TaskChecks, 'view' | 'store'>, auto
     return { state: 'none', blockers: 0, majors: 0 };
   }
   const counts = recordCounts(record);
-  return { state: recordVerdict(record), blockers: counts.blocker, majors: counts.major };
+  const verdict = recordVerdict(record);
+  // A ready answer names the version it found ready (the run queue binds its GitHub starts to it).
+  return { state: verdict, blockers: counts.blocker, majors: counts.major, ...(verdict === 'ready' ? { sha256: record.sha256 } : {}) };
 }

@@ -83,6 +83,21 @@ _Avoid_: approved issue
 The sha256 of a Ready issue's title and body; labels and comments do not change it.
 _Avoid_: issue hash, revision
 
+**Blocker**:
+A GitHub issue another Ready issue is blocked by (GitHub's issue dependencies); done when closed as
+completed and, for a factory ticket, merged.
+_Avoid_: parent, prerequisite
+
+**Claim**:
+The factory's durable record that it started a Ready issue at a Content fingerprint, and how that
+attempt ended.
+_Avoid_: lock, lease
+
+**Discovery**:
+sf serve's timed read of a GitHub Workspace's Ready issues, which adds them to the Queue and takes
+out those no longer ready.
+_Avoid_: sync, import, polling job
+
 **Ticket draft**:
 A Task file as the Dashboard writes it for a new Ticket before the Context owner has planned: the
 front matter, the title heading, a `## Status: waiting for the Context owner` line and a note (the

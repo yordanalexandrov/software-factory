@@ -10,7 +10,6 @@
 // from projectJobTask, which the file source reads without validation.
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { FactoryError } from './errors.js';
 import { githubIssueSource } from './github-source.js';
 import type { Workspace } from './registry.js';
 import { appendFix, readTask, type RecordWrite, TASK_DIR } from './task-file.js';
@@ -30,14 +29,6 @@ export interface TaskSource {
   beginJob(ticket: string, content: string): Promise<void>;
   // The bytes Start copies into the job's worktree and review-task.md.
   projectJobTask(ticket: string): Promise<Buffer>;
-}
-
-// The run queue takes no ticket of a GitHub task source (github_queue_off): its add and its own
-// start both refuse one, so such a ticket starts by a person's Start only.
-export function refuseQueuedGithub(workspace: Workspace): void {
-  if (workspace.taskSource !== undefined) {
-    throw new FactoryError('github_queue_off', 'The run queue does not take GitHub issue tickets yet; start the ticket by hand.');
-  }
 }
 
 // The task source of a resolved workspace: the GitHub issue source for a workspace with

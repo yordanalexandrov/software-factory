@@ -14,7 +14,8 @@
 // factory runs it in a sandbox before a job is ready; absent: no run) and an optional `notify`
 // (full, brief or off: how much its notifications tell; absent: full) and an optional `auto_queue`
 // (src/queue.ts addByItself: a Task whose plan is ready joins the run queue by itself; absent: false)
-// and an optional `auto_planner` (New ticket on the dashboard with the owner Claude Code starts the
+// and an optional `max_running` (1 to 20: how many of its jobs the run queue runs at once,
+// src/queue-workspace.ts; absent: no limit of its own) and an optional `auto_planner` (New ticket on the dashboard with the owner Claude Code starts the
 // ticket's planner session once its images are stored; absent: false) and an optional
 // `last_review_skill` (src/last-review.ts: the absolute path of the folder of the last review's
 // skill; absent: no last review) and an optional `issue_import` (src/issue-import.ts: on, the issue
@@ -225,6 +226,7 @@ const registrySchema = z.strictObject({
       guard: z.boolean().optional(),
       test_command: testCommand.optional(),
       auto_queue: z.boolean().optional(),
+      max_running: z.number().int().min(1).max(20).optional(),
       auto_planner: z.boolean().optional(),
       last_review_skill: absolutePath.optional(),
       issue_import: issueImportSchema.optional(),
@@ -344,7 +346,7 @@ export async function setWorkspaceAutoPlanner(name: string, on: boolean, dir = c
 
 // What the Setup's Edit replaces; "" removes description, app and label, 'default' the handoff
 // key, 'auto' the color key, and digest with both false the digest key; an absent label keeps the
-// label. work_checkout, rules_skip, guard, test_command, notify, auto_queue, auto_planner,
+// label. work_checkout, rules_skip, guard, test_command, notify, auto_queue, max_running, auto_planner,
 // last_review_skill, issue_import and task_source stay as they are.
 export interface WorkspaceEdit {
   read_checkout: string;
@@ -415,6 +417,8 @@ export interface Workspace {
   testCommand?: string;
   // "auto_queue": true in workspaces.json; absent otherwise.
   autoQueue?: boolean;
+  // The workspace's max_running: how many of its jobs the run queue runs at once; absent: no limit of its own.
+  maxRunning?: number;
   // "auto_planner": true in workspaces.json; absent otherwise.
   autoPlanner?: boolean;
   // The workspace's last_review_skill: the folder of the last review's skill; absent: no last review.
@@ -499,6 +503,7 @@ export async function resolveWorkspace(name: string, dir = configDir()): Promise
       ...(entry.guard === true ? { guard: true } : {}),
       ...(entry.test_command !== undefined ? { testCommand: entry.test_command } : {}),
       ...(entry.auto_queue === true ? { autoQueue: true } : {}),
+      ...(entry.max_running !== undefined ? { maxRunning: entry.max_running } : {}),
       ...(entry.auto_planner === true ? { autoPlanner: true } : {}),
       ...(entry.last_review_skill !== undefined ? { lastReviewSkill: entry.last_review_skill } : {}),
       ...(taskSource !== undefined ? { taskSource } : {}),
