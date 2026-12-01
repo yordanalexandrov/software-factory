@@ -1,7 +1,8 @@
 // The task source of a workspace: where its tickets and their Task come from. Today every
 // workspace has the file source, a thin adapter over readTask and appendFix of task-file.ts
-// (.software-factory/<ticket>.md in the work checkout); a later source (a GitHub issue) plugs in
-// here.
+// (.software-factory/<ticket>.md in the work checkout). The GitHub issue source
+// (github-source.ts) implements the same interface, but taskSourceFor does not return it yet:
+// no workspace reads its Tasks from GitHub.
 //
 // Not behind the source, on purpose: the file source's planning and housekeeping (writeTask,
 // archive moves, refuseWhileJobRunning and direct TASK_DIR paths), and the raw copies of the Task
@@ -11,7 +12,7 @@ import type { Workspace } from './registry.js';
 import { appendFix, readTask, type RecordWrite } from './task-file.js';
 
 export interface TaskSource {
-  kind: 'file';
+  kind: 'file' | 'github-issues';
   // The ticket's current Task text, as planning, the queue, the Task check, Start and Resume see it.
   read(ticket: string, options?: { archived?: boolean }): Promise<string>;
   // The Task a job works from: what the Implementer, the reviewers, the Fix count and a fix

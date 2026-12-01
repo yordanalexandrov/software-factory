@@ -98,7 +98,7 @@ export interface ImportedIssue {
 }
 
 // A text cut to at most max UTF-16 units; a surrogate pair the cut would split is left out whole.
-function cutUnits(text: string, max: number): string {
+export function cutUnits(text: string, max: number): string {
   if (text.length <= max) {
     return text;
   }
@@ -111,7 +111,7 @@ type Redact = (text: string) => string;
 
 // One text of the issue as the request may hold it: redacted, line breaks as \n, no NUL and no lone
 // surrogate half, and no <issue or </issue that could close or open the request's marker.
-function cleanText(text: string, redact: Redact): string {
+export function cleanIssueText(text: string, redact: Redact): string {
   return redact(text).replace(/\r\n?/g, '\n').replace(/\0|\p{Surrogate}/gu, '').replace(/<(?=\/?issue)/gi, '&lt;');
 }
 
@@ -128,11 +128,11 @@ function siteUrl(url: string, site: string): string | null {
 const plural = (count: number, one: string, many: string): string => (count === 1 ? one : many);
 
 // The ticket's title, request text and listed images from the session's output: every text
-// redacted and cleaned (cleanText), the one-line texts cut to their bounds, the issue inside
+// redacted and cleaned (cleanIssueText), the one-line texts cut to their bounds, the issue inside
 // <issue key="...">, its images listed by name with the site's links, and the request cut to
 // MAX_REQUEST_BYTES: the oldest comments first, then the description.
 export function issueRequest(key: string, site: string, output: IssueOutput, redact: Redact): Omit<ImportedIssue, 'ticket'> {
-  const clean = (text: string): string => cleanText(text, redact);
+  const clean = (text: string): string => cleanIssueText(text, redact);
   const line = (text: string, max: number): string => cutUnits(oneLine(clean(text)), max);
   const title = line(output.title, MAX_TITLE_CHARS) || key;
   const description = clean(output.description).trim();
