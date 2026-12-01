@@ -20,7 +20,8 @@ import {
   checkWorkspaceText, type DigestSettings, digestSettings, digestTimesSchema, editedEntry, type HandoffMode, loadRegistry, MAX_DIGEST_TIMES, MAX_LANGUAGE_CHARS, type Registry, resolveWorkspace, saveRegistry, verifyCheckout,
   type Workspace, workspaceApp, type WorkspaceColor, workspaceColor, workspaceDigest, type WorkspaceEdit, type WorkspaceEntry, WORKSPACE_NAME_DESCRIPTION, WORKSPACE_NAME_PATTERN,
 } from './registry.js';
-import { ARCHIVE_DIR, DRAFT_MARKER, isDraft, landsAfter, MAX_TASK_BYTES, parseFrontMatter, readTask, TASK_DIR, taskSha256, TICKET_DESCRIPTION, TICKET_PATTERN, type TicketRef, writeTask, type WriteTaskResult } from './task-file.js';
+import { ARCHIVE_DIR, DRAFT_MARKER, isDraft, landsAfter, MAX_TASK_BYTES, parseFrontMatter, TASK_DIR, taskSha256, TICKET_DESCRIPTION, TICKET_PATTERN, type TicketRef, writeTask, type WriteTaskResult } from './task-file.js';
+import { taskSourceFor } from './task-source.js';
 import type { TicketHistory } from './ticket-history.js';
 
 export const MAX_TITLE_CHARS = 200;
@@ -864,7 +865,7 @@ export class Setup {
   // reader: both names checked, a regular file of valid Task content, else a refusal.
   async taskText(name: string, ticket: string, archived = false): Promise<string> {
     checkNames(name, ticket);
-    return readTask(await resolveWorkspace(name, this.#configDir), ticket, archived);
+    return taskSourceFor(await resolveWorkspace(name, this.#configDir)).read(ticket, { archived });
   }
 
   // The planned ticket page's Task file: its text through the Task file reader (as

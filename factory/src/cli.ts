@@ -69,7 +69,8 @@ import { liveOwner } from './pid-lock.js';
 import { type CheckRecord, CheckStore, checkLines, checkSettings, recordVerdict, refuseDraft, runTaskCheck, TaskChecks } from './task-check.js';
 import { AutoChecks, planCheck } from './task-check-auto.js';
 import { TicketHistory } from './ticket-history.js';
-import { parseFrontMatter, readTask, TASK_DIR, TICKET_DESCRIPTION, TICKET_PATTERN } from './task-file.js';
+import { parseFrontMatter, TASK_DIR, TICKET_DESCRIPTION, TICKET_PATTERN } from './task-file.js';
+import { taskSourceFor } from './task-source.js';
 import { type TestHooks, testHooks } from './test-hooks.js';
 import { gitToplevel, runGit } from './git.js';
 import { originUrl, resolveTarget } from './mr.js';
@@ -703,7 +704,7 @@ async function rules(args: string[]): Promise<void> {
       }
       return;
     }
-    const base = taskStartBranch(parseFrontMatter(await readTask(workspace, ticket)));
+    const base = taskStartBranch(parseFrontMatter(await taskSourceFor(workspace).read(ticket)));
     if (base === '' || base.startsWith('-') || (await runGit(checkout, ['check-ref-format', '--branch', base])).code !== 0) {
       throw new FactoryError('base_not_found', `The base "${base}" is not a valid branch name.`);
     }
@@ -724,7 +725,7 @@ async function checkTask(args: string[]): Promise<void> {
   // It runs in this process, past sf serve's gates.
   refuseWhileUpdating(config.stateDir);
   const workspace = await resolveWorkspace(name);
-  const task = await readTask(workspace, ticket);
+  const task = await taskSourceFor(workspace).read(ticket);
   refuseDraft(ticket, task);
   const abort = new AbortController();
   process.once('SIGINT', () => abort.abort());

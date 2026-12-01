@@ -24,7 +24,8 @@ import type { PlanCheck } from './queue.js';
 import type { Workspace } from './registry.js';
 import { type CheckRecord, currentCheckSha256, recordCounts, recordVerdict, type TaskChecks } from './task-check.js';
 import { type QueuedTicket, type Recheck, recheckApplies, Rechecks, SWEEP_MS } from './task-check-recheck.js';
-import { checkNeed, isDraft, readTask, TASK_DIR, TICKET_PATTERN } from './task-file.js';
+import { checkNeed, isDraft, TASK_DIR, TICKET_PATTERN } from './task-file.js';
+import { taskSourceFor } from './task-source.js';
 
 // The time from a ticket's last trigger to its check.
 export const AUTO_CHECK_DELAY_MS = 60_000;
@@ -192,7 +193,7 @@ export class AutoChecks {
     }
     try {
       const resolved = await this.#resolve(workspace);
-      const task = await readTask(resolved, ticket);
+      const task = await taskSourceFor(resolved).read(ticket);
       // Found by the check sha256: the text and its referenced images.
       if ((await this.#checks.store.read(workspace, ticket, await currentCheckSha256(resolved, ticket, task))) !== undefined || !checkNeed(task, workspace).needed) {
         return;
@@ -388,7 +389,7 @@ export class AutoChecks {
     let resolved: Workspace;
     try {
       resolved = await this.#resolve(workspace);
-      task = await readTask(resolved, ticket);
+      task = await taskSourceFor(resolved).read(ticket);
     } catch (error) {
       if (error instanceof FactoryError) {
         return false;
