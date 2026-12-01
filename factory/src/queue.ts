@@ -39,7 +39,7 @@ import { resolveWorkspace, type Workspace, WORKSPACE_NAME_DESCRIPTION, WORKSPACE
 import type { DependencyRow, Setup } from './setup.js';
 import { taskSha256 } from './task-check.js';
 import { isDraft, landsAfter, parseFrontMatter, TASK_DIR, taskBuildsOn, TICKET_DESCRIPTION, TICKET_PATTERN, type TicketRef } from './task-file.js';
-import { taskSourceFor } from './task-source.js';
+import { refuseQueuedGithub, taskSourceFor } from './task-source.js';
 import type { TicketHistory } from './ticket-history.js';
 
 // queue.json's format and store live in src/queue-store.ts, the plan check of an entry in
@@ -309,13 +309,15 @@ export class RunQueue {
   }
 
   // The refusals add and addByItself share: a ticket already queued (already_queued), no Task file
-  // (task_not_found), a skeleton (task_draft), a ticket with a live job (job_exists). Returns the
+  // (task_not_found), a skeleton (task_draft), a ticket with a live job (job_exists), a ticket of a
+  // GitHub task source (github_queue_off: such a ticket starts by hand only). Returns the
   // workspace and the Task file's text.
   async #admit(queue: QueueFile, workspace: string, ticket: string, resolved?: Workspace): Promise<{ resolved: Workspace; content: string }> {
     if (queue.entries.some((entry) => sameTicket(entry, { workspace, ticket }))) {
       throw new FactoryError('already_queued', `${workspace}/${ticket} is already in the queue.`);
     }
     const target = resolved ?? (await this.#resolve(workspace));
+    refuseQueuedGithub(target);
     const content = await taskSourceFor(target).read(ticket);
     if (isDraft(content)) {
       throw new FactoryError('task_draft', `${TASK_DIR}/${ticket}.md is still the skeleton: the Context owner writes the Task with write_task first.`);

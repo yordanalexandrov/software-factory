@@ -3,16 +3,18 @@
 // cut), the ready list, the blockers, the read cache and the job-Task refusals.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { FactoryError } from '../src/errors.js';
 import { forgeSettings } from '../src/forge.js';
 import { contentFingerprint, GithubIssueSource, githubIssueSource } from '../src/github-source.js';
+import { readJobSource } from '../src/job-source.js';
+import { JobStore } from '../src/jobs.js';
 import { DEFAULT_SOURCE_LABELS, type Workspace } from '../src/registry.js';
 import { fixNumbers } from '../src/simplify.js';
-import { checkTaskContent, isDraft, parseFrontMatter } from '../src/task-file.js';
+import { appendFix as fileAppendFix, checkTaskContent, isDraft, parseFrontMatter, taskSha256 } from '../src/task-file.js';
 import { taskSourceFor } from '../src/task-source.js';
 import { type FakeGithub, githubIssue, startFakeGithub } from './support/fake-github.js';
 
@@ -59,7 +61,7 @@ function reset(): void {
 }
 
 async function source(now?: () => number): Promise<GithubIssueSource> {
-  return githubIssueSource(await workspace(), { forge: settings(), ...(now !== undefined ? { now } : {}) });
+  return githubIssueSource(await workspace(), { forge: settings(), stateDir: join(temp, 'state'), ...(now !== undefined ? { now } : {}) });
 }
 
 async function refusal(work: Promise<unknown> | (() => unknown)): Promise<FactoryError> {
@@ -93,8 +95,9 @@ test('keys: EL-<number> parses; other keys are task_not_found without a request;
   assert.equal(error.code, 'source_unavailable');
 });
 
-test('taskSourceFor still gives the file source, also for a workspace with a GitHub task source', async () => {
-  assert.equal(taskSourceFor(await workspace()).kind, 'file');
+test('taskSourceFor gives the GitHub issue source to a workspace with a GitHub task source, the file source to one without', async () => {
+  assert.equal(taskSourceFor(await workspace()).kind, 'github-issues');
+  assert.equal(taskSourceFor(await workspace(false)).kind, 'file');
 });
 
 test('the fingerprint covers title and body only', () => {
@@ -339,4 +342,84 @@ test('readJobTask and appendFix refuse', async () => {
   assert.equal((await refusal(reader.readJobTask('EL-1'))).code, 'source_job_task_missing');
   assert.equal((await refusal(reader.appendFix('EL-1', 1, 'text'))).code, 'source_job_task_missing');
   assert.equal(fake.requests.length, 0);
+});
+
+// A source with a state directory of its own, and the job directory of EL-5 in it.
+let states = 0;
+async function jobSource(): Promise<{ reader: GithubIssueSource; dir: string }> {
+  states += 1;
+  const state = join(temp, `job-state-${states}`);
+  const reader = githubIssueSource(await workspace(), { forge: settings(), stateDir: state });
+  const dir = new JobStore(state).dir('app', 'EL-5');
+  return { reader, dir };
+}
+
+test('beginJob freezes the text read in the job\'s source.json; readJobTask and projectJobTask give it, refuse before it', async () => {
+  reset();
+  fake.issues[5] = githubIssue(REPO, 5);
+  const { reader, dir } = await jobSource();
+  assert.equal((await refusal(reader.readJobTask('EL-5'))).code, 'source_job_task_missing');
+  assert.equal((await refusal(reader.projectJobTask('EL-5'))).code, 'source_job_task_missing');
+  const text = await reader.read('EL-5');
+  const fields = parseFrontMatter(text)!;
+  await reader.beginJob('EL-5', text);
+  assert.deepEqual(await readJobSource(dir), {
+    version: 1, kind: 'github-issues', ticket: 'EL-5', issue: 5, fingerprint: fields.get('fingerprint'), text, fixes: [],
+  });
+  assert.equal(await reader.readJobTask('EL-5'), text);
+  assert.deepEqual(await reader.projectJobTask('EL-5'), Buffer.from(text, 'utf8'));
+
+  // The issue edited after beginJob: nothing the job reads changes, and no request is made.
+  fake.issues[5] = githubIssue(REPO, 5, { body: 'Edited later.' });
+  const requests = fake.requests.length;
+  assert.equal(await reader.readJobTask('EL-5'), text);
+  assert.deepEqual(await reader.projectJobTask('EL-5'), Buffer.from(text, 'utf8'));
+  assert.equal(fake.requests.length, requests);
+
+  // Without issue: or fingerprint:, or with another issue's number: job_source_invalid.
+  for (const invalid of [text.replace(/^issue: 5\n/m, ''), text.replace(/^fingerprint: .*\n/m, ''), text.replace(/^issue: 5$/m, 'issue: 6'), text.replace(/^fingerprint: .*$/m, 'fingerprint: zz')]) {
+    assert.notEqual(invalid, text);
+    assert.equal((await refusal(reader.beginJob('EL-5', invalid))).code, 'job_source_invalid');
+  }
+  assert.equal(await reader.readJobTask('EL-5'), text);
+});
+
+test('appendFix adds sections to source.json only, records the sha256 of the new Task, refuses bad content as task-file.ts does, and loses no concurrent section', async () => {
+  reset();
+  fake.issues[5] = githubIssue(REPO, 5);
+  const { reader, dir } = await jobSource();
+  const text = await reader.read('EL-5');
+  await reader.beginJob('EL-5', text);
+  const requests = fake.requests.length;
+  const recorded: string[] = [];
+  const record = async (sha: string): Promise<void> => void recorded.push(sha);
+  const first = await reader.appendFix('EL-5', 1, '1. [R1, major] First.', undefined, { record });
+  const second = await reader.appendFix('EL-5', 2, '1. [R2, minor] Second.', 'Simplify', { record });
+  assert.equal(first, `${text}\n\n## Fix 1\n\n1. [R1, major] First.\n`);
+  assert.equal(second, `${first}\n\n## Fix 2: Simplify\n\n1. [R2, minor] Second.\n`);
+  assert.deepEqual(recorded, [taskSha256(first), taskSha256(second)]);
+  assert.equal(await reader.readJobTask('EL-5'), second);
+  assert.deepEqual((await readJobSource(dir))!.fixes, [{ fix: 1, content: '1. [R1, major] First.' }, { fix: 2, title: 'Simplify', content: '1. [R2, minor] Second.' }]);
+  assert.equal(fake.requests.length, requests);
+
+  // A failed record is logged; the section stays.
+  const third = await reader.appendFix('EL-5', 3, 'Third.', undefined, { record: async () => Promise.reject(new Error('history down')) });
+  assert.equal(await reader.readJobTask('EL-5'), third);
+
+  // The content checks of task-file.ts's appendFix, with its error.
+  const repo = join(temp, 'fix-file-repo');
+  execFileSync('git', ['init', '-q', repo]);
+  await mkdir(join(repo, '.software-factory'));
+  await writeFile(join(repo, '.software-factory', 'EL-5.md'), text);
+  for (const bad of ['', 'a\0b', 'x'.repeat(65 * 1024)]) {
+    const expected = await refusal(fileAppendFix({ name: 'app', readCheckout: repo, workCheckout: repo }, 'EL-5', 4, bad));
+    const actual = await refusal(reader.appendFix('EL-5', 4, bad));
+    assert.deepEqual([actual.code, actual.message], [expected.code, expected.message]);
+  }
+  assert.equal(await reader.readJobTask('EL-5'), third);
+
+  // Concurrent calls, each through a source of its own as taskSourceFor gives: no section is lost.
+  const others = await Promise.all([4, 5, 6, 7].map(async () => githubIssueSource(await workspace(), { forge: settings(), stateDir: join(dir, '..', '..', '..') })));
+  await Promise.all(others.map((other, index) => other.appendFix('EL-5', index + 4, `Fix ${index + 4}.`)));
+  assert.deepEqual((await readJobSource(dir))!.fixes.map((fix) => fix.fix).sort(), [1, 2, 3, 4, 5, 6, 7]);
 });

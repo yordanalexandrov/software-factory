@@ -64,11 +64,15 @@ Implementer and the complete brief for the Reviews.
 _Avoid_: instruction, instruction.md, spec
 
 **Task source**:
-Where a Workspace's tickets and their Task come from; today the Task file (`file`), and, not yet
-used by any Workspace, the Workspace's GitHub issues (`github-issues`: Ready issues). It gives the
-current Task (read), the Task a Job works from with its Fix sections (readJobTask), and takes the
-Fix sections.
+Where a Workspace's tickets and their Task come from: the Task file (`file`), or, for a Workspace
+with `task_source`, its GitHub issues (`github-issues`: Ready issues). It gives the current Task
+(read), the Task a Job works from with its Fix sections (readJobTask), and takes the Fix sections.
 _Avoid_: task provider, backend
+
+**Frozen Task**:
+The Task text a GitHub Job started from, kept in the Job with its Fix sections; the issue is never
+written.
+_Avoid_: snapshot copy, cached issue
 
 **Ready issue**:
 An open GitHub issue with the Workspace's ready label whose author has write access to the
