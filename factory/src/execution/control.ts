@@ -18,7 +18,8 @@ import { readJobRules } from '../rules-docs.js';
 import { actedVerdict, REVIEWER } from '../review.js';
 import type { RunnerRequest } from '../runner.js';
 import { withoutDropped } from '../stops.js';
-import { readTask, TASK_DIR, taskDiff, taskSha256 } from '../task-file.js';
+import { TASK_DIR, taskDiff, taskSha256 } from '../task-file.js';
+import { taskSourceFor } from '../task-source.js';
 import type { UsageLimit } from '../usage-limit.js';
 import { deleteBranch, removeWorktree } from '../worktree.js';
 import type { ImplementerSession } from '../session.js';
@@ -413,7 +414,7 @@ export class ControlPart {
       // The images the Task file refers to now, from the folder: an image changed while
       // paused is found even when the text did not change; one that cannot be used refuses the
       // Resume before anything changes (the job stays paused).
-      const images = await resolveTaskImages(workspace.workCheckout, ticket, await readTask(workspace, ticket));
+      const images = await resolveTaskImages(workspace.workCheckout, ticket, await taskSourceFor(workspace).read(ticket));
       const before: JobAttachment[] = job.attachments ?? [];
       const records = images.map(jobAttachment);
       const imagesChanged = sameImages(before, records) ? undefined : changedImages(before, records);
@@ -467,7 +468,7 @@ export class ControlPart {
 
   // Whether the ticket's Task file changed since the Implementer was last given it (the job's copy, else the worktree's), and its diff; undefined when it did not, or when nothing tells.
   async taskChange(workspace: Workspace, job: Job): Promise<{ diff: string | undefined; sha256: string } | undefined> {
-    const current = await readTask(workspace, job.ticket);
+    const current = await taskSourceFor(workspace).read(job.ticket);
     const sha256 = taskSha256(current);
     const before = (await this.#store.jobs.readTaskCopy(job.workspace, job.ticket))
       ?? (job.worktree !== null ? await readFile(join(job.worktree, TASK_DIR, `${job.ticket}.md`), 'utf8').catch(() => undefined) : undefined);

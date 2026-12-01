@@ -63,6 +63,12 @@ appended later, and a `## Review brief` for the Reviews. It is the complete inst
 Implementer and the complete brief for the Reviews.
 _Avoid_: instruction, instruction.md, spec
 
+**Task source**:
+Where a Workspace's tickets and their Task come from; today the Task file (`file`). It gives the
+current Task (read), the Task a Job works from with its Fix sections (readJobTask), and takes the
+Fix sections.
+_Avoid_: task provider, backend
+
 **Ticket draft**:
 A Task file as the Dashboard writes it for a new Ticket before the Context owner has planned: the
 front matter, the title heading, a `## Status: waiting for the Context owner` line and a note (the

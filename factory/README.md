@@ -1445,6 +1445,14 @@ needed. The compiler adds `noUnusedLocals`, `noUnusedParameters`, `noImplicitRet
 `tsconfig.web.json`): dead code is removed, and an unused parameter an interface needs gets a
 leading `_`.
 
+A job reads its Task and writes its Fix sections through the workspace's task source
+(`src/task-source.ts`, `taskSourceFor(workspace)`); today every workspace has the file source, a
+thin adapter over `readTask` and `appendFix` of `src/task-file.ts`. It has two reads: `read`, the
+ticket's current Task (Start's plan, Resume's images and its Task change), and `readJobTask`, the
+Task the job works from (the marks rule, a fresh fix round's images, the reviews' `may_touch`, the
+guard's Fix count). For the file source both give the same text. `appendFix` takes the Fix
+sections. Writing, archiving and the raw copies into a job's worktree stay with the Task file.
+
 - **The 600-line rule**: a `.ts` module under `src/` or `web/` aims to stay under 600 lines (its
   `\n`-separated lines, not counting a final empty one). Declaration files (`.d.ts`) are exempt.
   The 600 lines are a target with a margin: an unlisted module over 600 and up to 800 lines is a

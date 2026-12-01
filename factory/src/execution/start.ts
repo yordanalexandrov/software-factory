@@ -22,7 +22,8 @@ import { configDir, type Workspace } from '../registry.js';
 import { collectRules, writeJobRules } from '../rules-docs.js';
 import { Runners } from '../runner.js';
 import { jobSkills, recordSkills } from '../skills.js';
-import { isDraft, parseFrontMatter, readTask, TASK_DIR, taskBuildsOn, type TaskFixSession, taskFixSession, taskImportant, type TaskReview, taskReview, taskSha256, TICKET_DESCRIPTION, TICKET_PATTERN } from '../task-file.js';
+import { isDraft, parseFrontMatter, TASK_DIR, taskBuildsOn, type TaskFixSession, taskFixSession, taskImportant, type TaskReview, taskReview, taskSha256, TICKET_DESCRIPTION, TICKET_PATTERN } from '../task-file.js';
+import { taskSourceFor } from '../task-source.js';
 import { addWorktree, deleteBranch, removeWorktree } from '../worktree.js';
 import type { JobStorePort, LockPort, RunnerPort, SettingsPort } from './ports.js';
 import { checkNotInCheckout } from './errors.js';
@@ -299,11 +300,10 @@ export class StartPart {
     return this.#launch(claimed, { queued });
   }
 
-  // The plan of a job from the Task file (readTask validates it, continues and builds_on too:
-  // invalid_content), which must not be a draft. A job that builds on a ticket not merged starts from
-  // its job's prepared commit; refused (builds_on_not_ready) when it has none to build on.
+  // The plan of a job from the Task file (readTask validates it, continues and builds_on too: invalid_content), which must
+  // not be a draft. A job that builds on a ticket not merged starts from its job's prepared commit; refused (builds_on_not_ready) when it has none to build on.
   async #plan(workspace: Workspace, ticket: string): Promise<Plan> {
-    const content = await readTask(workspace, ticket);
+    const content = await taskSourceFor(workspace).read(ticket);
     if (isDraft(content)) {
       throw new FactoryError('task_draft', `${TASK_DIR}/${ticket}.md is still the skeleton: the Context owner writes the Task with write_task first, then the user starts the job.`);
     }

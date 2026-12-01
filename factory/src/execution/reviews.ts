@@ -26,7 +26,8 @@ import { factoryTokens } from '../secrets.js';
 import { jobSkills } from '../skills.js';
 import { changedBetween, type FixFiles, fixNumbers, guardSuggestions, offerMessage, runSimplify, SIMPLIFY_CODE, SIMPLIFY_TITLE, simplifyFix, type SimplifyInput, type SimplifyOutput, simplifyPrompt } from '../simplify.js';
 import { codesWithAction, settleCodes, withoutDropped } from '../stops.js';
-import { mayTouch, parseFrontMatter, readTask, TASK_DIR } from '../task-file.js';
+import { mayTouch, parseFrontMatter, TASK_DIR } from '../task-file.js';
+import { taskSourceFor } from '../task-source.js';
 import { TEST_CODES, type TestsRecord } from '../test-command.js';
 import { type UsageLimit, usageLimit } from '../usage-limit.js';
 import type { RunnerRequest } from '../runner.js';
@@ -638,12 +639,11 @@ export class ReviewsPart {
     return { budget: job.important === true ? Infinity : gateBudget(this.#settings.config.gateMaxTokens, lines), lines };
   }
 
-  // The may_touch of the Task file in the work checkout, as the marks of the job's files read it
-  // (never the worktree's copy, which the Implementer could edit); undefined when it cannot be read
-  // (the level is then full).
+  // The may_touch of the Task file in the work checkout, as the marks of the job's files read it (never the worktree's copy,
+  // which the Implementer could edit); undefined when it cannot be read (the level is then full).
   async #mayTouch(job: Job): Promise<string[] | undefined> {
     try {
-      return mayTouch(parseFrontMatter(await readTask(await this.#settings.resolve(job.workspace), job.ticket)) ?? new Map<string, string>());
+      return mayTouch(parseFrontMatter(await taskSourceFor(await this.#settings.resolve(job.workspace)).readJobTask(job.ticket)) ?? new Map<string, string>());
     } catch (error) {
       console.error(error);
       return undefined;

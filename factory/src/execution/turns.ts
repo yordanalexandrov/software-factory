@@ -27,7 +27,8 @@ import { fixContent } from '../review.js';
 import { pathDenials } from '../sandbox-denials.js';
 import { endSession, type IdleOutcome, ImplementerSession, type LimitAnswer, type LimitedTurn } from '../session.js';
 import { CONTINUE_PROMPT, limitDecision, worktreeChanged, type WorktreeState, worktreeState } from '../turn-limit.js';
-import { appendFix, mayTouch, parseFrontMatter, readTask, TASK_DIR, taskScope } from '../task-file.js';
+import { mayTouch, parseFrontMatter, TASK_DIR, taskScope } from '../task-file.js';
+import { taskSourceFor } from '../task-source.js';
 import { TicketHistory } from '../ticket-history.js';
 import { usageLimit, type UsageLimit } from '../usage-limit.js';
 import type { RunnerRequest } from '../runner.js';
@@ -388,7 +389,7 @@ export class TurnsPart {
     let declared: string[] = [];
     let scope: string[] | undefined;
     try {
-      const fields = parseFrontMatter(await readTask(workspace, ticket)) ?? new Map<string, string>();
+      const fields = parseFrontMatter(await taskSourceFor(workspace).readJobTask(ticket)) ?? new Map<string, string>();
       declared = mayTouch(fields);
       scope = taskScope(fields);
     } catch (error) {
@@ -544,9 +545,11 @@ export class TurnsPart {
     // No turn while the user's checkout holds the branch; nothing is written before.
     const free = job;
     await this.#locks.gitLocked(workspaceName, () => checkBranchFree(workspace.workCheckout, free.worktree, free.branch, ticket));
-    // A fresh fix round gives the images the Task file refers to now, read as a Resume reads them:
-    // one that cannot be used refuses the Fix (attachment_invalid) before anything is written.
-    const images = job.fix_session === 'fresh' ? await resolveTaskImages(workspace.workCheckout, ticket, await readTask(workspace, ticket)) : undefined;
+    // A fresh fix round gives the images the Task file refers to now, read as a Resume reads them
+    // (the job's Task; Resume reads the current one): one that cannot be used refuses the Fix
+    // (attachment_invalid) before anything is written.
+    const source = taskSourceFor(workspace);
+    const images = job.fix_session === 'fresh' ? await resolveTaskImages(workspace.workCheckout, ticket, await source.readJobTask(ticket)) : undefined;
     if (job.state === 'ready_for_human_review') {
       job = await this.#reopen(job, workspace);
     }
@@ -554,7 +557,7 @@ export class TurnsPart {
     // A change made while the job was paused, before the factory's own Fix section; a fresh fix
     // round gives none.
     const change = job.task_sha256 === undefined || job.worktree === null || job.fix_session === 'fresh' ? undefined : await this.#peers.control.taskChange(workspace, job);
-    await appendFix(workspace, ticket, fix, content, title, { record: (sha256) => this.#history.append(workspaceName, ticket, { kind: 'fix_added', by: byUser ? 'you' : 'factory', sha256, fix }) });
+    await source.appendFix(ticket, fix, content, title, { record: (sha256) => this.#history.append(workspaceName, ticket, { kind: 'fix_added', by: byUser ? 'you' : 'factory', sha256, fix }) });
     if (ledger !== undefined) {
       await this.#store.jobs.writeLedger(workspaceName, ticket, ledger);
     }

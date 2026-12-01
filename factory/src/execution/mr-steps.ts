@@ -28,7 +28,7 @@ import { actedVerdict, type ReviewItem } from '../review.js';
 import { endSession, type IdleOutcome, type ImplementerSession } from '../session.js';
 import { withoutDropped } from '../stops.js';
 import { implementerQuestion } from '../question-stop.js';
-import { readTask } from '../task-file.js';
+import { taskSourceFor } from '../task-source.js';
 import { checksLine, TEST_CODES } from '../test-command.js';
 import { withoutQuickFix } from '../quick-fix.js';
 import { removeWorktree } from '../worktree.js';
@@ -706,7 +706,7 @@ export class MrPart {
     if (hits.length === 0) {
       return undefined;
     }
-    const fixes = guardFixCount(await readTask(workspace, job.ticket));
+    const fixes = guardFixCount(await taskSourceFor(workspace).readJobTask(job.ticket));
     if (fixes < GUARD_MAX_FIXES) {
       const { iteration } = await this.#peers.turns.fix(job, guardFixContent(hits, terms), { title: 'Guard', fromStop: job.state === 'needs_human' });
       return { state: 'working', iteration, branch: job.branch };
