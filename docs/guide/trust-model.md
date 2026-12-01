@@ -414,6 +414,10 @@ its pins in the factory without giving that page a way in:
   settings) are denied to the tools and to Bash alike: a tool that needs one of them fails.
 - **The Task check** keeps its own path guard (its checkout only); the file-tool guard is the job
   sessions'.
+- **Ubuntu 24.04 and later.** The nested bubblewrap needs unprivileged user namespaces, which
+  Ubuntu's AppArmor restriction refuses; opening them is a host-wide change that lets every local
+  program, not only the factory, create them again
+  ([Security: Open](../SECURITY.md#open)).
 - **No command outside the sandbox.** Claude Code would let a session ask to run a command
   without the sandbox, and a project's `.claude/settings.json` could switch the sandbox off; the
   factory sets `allowUnsandboxedCommands: false`, so neither works: every Bash command runs

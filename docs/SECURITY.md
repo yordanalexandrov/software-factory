@@ -296,6 +296,15 @@ refused), and the factory's test command passed in a sandbox without network on 
   an LFS file's pointer only.
 - **The network is open to the agents.** It has to be: Claude and Codex are remote models. The
   code a job works on goes to Anthropic and OpenAI; secrets do not.
+- **On Ubuntu 24.04 and later the sandbox needs unprivileged user namespaces open host-wide.**
+  The agents' sandbox starts bubblewrap inside the factory's bubblewrap, which Ubuntu's AppArmor
+  restriction refuses. Setting `kernel.apparmor_restrict_unprivileged_userns=0` (and disabling the
+  `bwrap-userns-restrict` profile where it is loaded) lets every program of every local user create
+  unprivileged user namespaces again, not only the factory. Ubuntu closes them because they expose
+  more of the kernel to unprivileged code, and kernel bugs reachable that way have been used to gain
+  root. Make the change only on a machine where you accept that; the factory never makes it
+  itself. How, and how to undo it:
+  [Install: user namespaces](guide/install.md#ubuntu-2404-and-later-user-namespaces).
 - **The factory itself runs as you,** outside any sandbox: fetch, commit, push, the merge request,
   and, after a merge it made, the deletion of that job's pushed branch on the host.
   That is why every change goes through a pull or merge request, and product repositories are
