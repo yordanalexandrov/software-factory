@@ -64,10 +64,20 @@ Implementer and the complete brief for the Reviews.
 _Avoid_: instruction, instruction.md, spec
 
 **Task source**:
-Where a Workspace's tickets and their Task come from; today the Task file (`file`). It gives the
+Where a Workspace's tickets and their Task come from; today the Task file (`file`), and, not yet
+used by any Workspace, the Workspace's GitHub issues (`github-issues`: Ready issues). It gives the
 current Task (read), the Task a Job works from with its Fix sections (readJobTask), and takes the
 Fix sections.
 _Avoid_: task provider, backend
+
+**Ready issue**:
+An open GitHub issue with the Workspace's ready label whose author has write access to the
+repository; only its title and body are the Task.
+_Avoid_: approved issue
+
+**Content fingerprint**:
+The sha256 of a Ready issue's title and body; labels and comments do not change it.
+_Avoid_: issue hash, revision
 
 **Ticket draft**:
 A Task file as the Dashboard writes it for a new Ticket before the Context owner has planned: the
