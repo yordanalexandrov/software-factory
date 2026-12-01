@@ -243,6 +243,7 @@ export async function checkForgeToken(choice: Extract<ForgeChoice, { ok: true }>
 interface Reply {
   status: number;
   data: unknown;
+  headers: Headers;
 }
 
 // Requests to one host's API with its token. Every failure is a FactoryError whose message holds
@@ -331,7 +332,7 @@ export class HostClient {
       const said = this.hostMessage(data);
       throw new FactoryError('mr_auth_failed', `${this.name} refused the token in ${this.#tokenName} (401${said !== '' ? `: ${said}` : ''}). Check the token and its permissions.`);
     }
-    return { status: response.status, data };
+    return { status: response.status, data, headers: response.headers };
   }
 
   // A reply that must be one of the expected statuses; anything else is mr_host_error.

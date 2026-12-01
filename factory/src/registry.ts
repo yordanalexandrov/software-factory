@@ -18,7 +18,10 @@
 // ticket's planner session once its images are stored; absent: false) and an optional
 // `last_review_skill` (src/last-review.ts: the absolute path of the folder of the last review's
 // skill; absent: no last review) and an optional `issue_import` (src/issue-import.ts: on, the issue
-// key prefixes, the Jira site and the allowlist hook of the issue read; absent or off: no import).
+// key prefixes, the Jira site and the allowlist hook of the issue read; absent or off: no import)
+// and an optional `task_source` (src/github-issues.ts: the workspace's tickets are its GitHub
+// repository's issues, keyed <prefix>-<number>, with the state labels' names; absent: the Task
+// files, as always). The registry is read at each use, so a change applies to the next read.
 import { mkdir, readFile, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
@@ -56,6 +59,68 @@ const issueImportSchema = z.strictObject({
   hook: absolutePath,
 });
 export type IssueImportSettings = Omit<z.infer<typeof issueImportSchema>, 'on'>;
+
+// A workspace's task source (src/github-issues.ts): its GitHub repository's issues, each the
+// ticket <prefix>-<number>, moved through the state labels below.
+export const TASK_SOURCE_KINDS = ['github-issues'] as const;
+export const MAX_SOURCE_LABEL_CHARS = 50;
+export interface SourceLabels {
+  ready: string;
+  working: string;
+  needsYou: string;
+  inReview: string;
+  reviewClaude: string;
+}
+export const DEFAULT_SOURCE_LABELS: Readonly<SourceLabels> = Object.freeze({
+  ready: 'ready-for-agent',
+  working: 'agent:working',
+  needsYou: 'agent:needs-you',
+  inReview: 'agent:in-review',
+  reviewClaude: 'review:claude',
+});
+export interface GithubIssuesSettings {
+  kind: 'github-issues';
+  prefix: string;
+  labels: SourceLabels;
+}
+
+// A GitHub label's name: 1 to 50 characters, no comma (the issue list's labels filter separates
+// names with commas), no control character (C0, DEL or C1), no space at either end.
+// eslint-disable-next-line no-control-regex
+const LABEL_CONTROL_CHARACTER = /[\u0000-\u001f\u007f-\u009f]/;
+const sourceLabel = z.string().min(1).max(MAX_SOURCE_LABEL_CHARS)
+  .refine((name) => !name.includes(',') && !LABEL_CONTROL_CHARACTER.test(name) && name.trim() === name, 'must be a label name without commas, control characters or spaces at either end');
+const sourceLabelsSchema = z.strictObject({
+  ready: sourceLabel.optional(),
+  working: sourceLabel.optional(),
+  needs_you: sourceLabel.optional(),
+  in_review: sourceLabel.optional(),
+  review_claude: sourceLabel.optional(),
+});
+type SourceLabelsEntry = z.infer<typeof sourceLabelsSchema>;
+
+// The labels with the defaults filled in.
+function sourceLabels(labels: SourceLabelsEntry | undefined): SourceLabels {
+  return {
+    ready: labels?.ready ?? DEFAULT_SOURCE_LABELS.ready,
+    working: labels?.working ?? DEFAULT_SOURCE_LABELS.working,
+    needsYou: labels?.needs_you ?? DEFAULT_SOURCE_LABELS.needsYou,
+    inReview: labels?.in_review ?? DEFAULT_SOURCE_LABELS.inReview,
+    reviewClaude: labels?.review_claude ?? DEFAULT_SOURCE_LABELS.reviewClaude,
+  };
+}
+
+// No defaults in the schema: saveRegistry writes the parsed registry back, and only
+// workspaceTaskSource fills them in. GitHub compares label names case-insensitively, so the five
+// names, after the defaults, must differ in more than case.
+const taskSourceSchema = z.strictObject({
+  kind: z.enum(TASK_SOURCE_KINDS),
+  prefix: z.string().regex(ISSUE_PREFIX_PATTERN, 'must be a ticket key prefix: A-Z, then up to 19 of A-Z, 0-9 and _'),
+  labels: sourceLabelsSchema.optional(),
+}).refine((source) => {
+  const names = Object.values(sourceLabels(source.labels)).map((name) => name.toLowerCase());
+  return new Set(names).size === names.length;
+}, { message: 'the five label names (after the defaults) must differ, compared case-insensitively', path: ['labels'] });
 
 // The hand-over settings: checkout hands a job ready for review over to the
 // workspace's checkout; off leaves it in ready_for_human_review.
@@ -163,6 +228,7 @@ const registrySchema = z.strictObject({
       auto_planner: z.boolean().optional(),
       last_review_skill: absolutePath.optional(),
       issue_import: issueImportSchema.optional(),
+      task_source: taskSourceSchema.optional(),
     }),
   ),
   digest: digestSettingsSchema.optional(),
@@ -225,6 +291,16 @@ export function workspaceIssueImport(entry: WorkspaceEntry): IssueImportSettings
   return { prefixes: [...settings.prefixes], site: settings.site, hook: settings.hook };
 }
 
+// A workspace's task source with every label filled in; undefined when the key is absent (the
+// Task files are the source).
+export function workspaceTaskSource(entry: WorkspaceEntry): GithubIssuesSettings | undefined {
+  const source = entry.task_source;
+  if (source === undefined) {
+    return undefined;
+  }
+  return { kind: source.kind, prefix: source.prefix, labels: sourceLabels(source.labels) };
+}
+
 // A workspace's notify setting, absent full.
 export function workspaceNotify(entry: WorkspaceEntry): NotifyMode {
   return entry.notify ?? 'full';
@@ -269,7 +345,7 @@ export async function setWorkspaceAutoPlanner(name: string, on: boolean, dir = c
 // What the Setup's Edit replaces; "" removes description, app and label, 'default' the handoff
 // key, 'auto' the color key, and digest with both false the digest key; an absent label keeps the
 // label. work_checkout, rules_skip, guard, test_command, notify, auto_queue, auto_planner,
-// last_review_skill and issue_import stay as they are.
+// last_review_skill, issue_import and task_source stay as they are.
 export interface WorkspaceEdit {
   read_checkout: string;
   description: string;
@@ -343,6 +419,8 @@ export interface Workspace {
   autoPlanner?: boolean;
   // The workspace's last_review_skill: the folder of the last review's skill; absent: no last review.
   lastReviewSkill?: string;
+  // The workspace's task_source with its labels filled in; absent: the Task files are the source.
+  taskSource?: GithubIssuesSettings;
 }
 
 // The entries whose ignored work_checkout differs from the checkout, for one warning at start.
@@ -414,6 +492,7 @@ export async function resolveWorkspace(name: string, dir = configDir()): Promise
   }
   try {
     const checkout = await verifyCheckout(entry.read_checkout, 'checkout');
+    const taskSource = workspaceTaskSource(entry);
     return {
       name, readCheckout: checkout, workCheckout: checkout, ...(entry.handoff !== undefined ? { handoff: entry.handoff } : {}),
       ...(entry.rules_skip !== undefined ? { rulesSkip: entry.rules_skip } : {}),
@@ -422,6 +501,7 @@ export async function resolveWorkspace(name: string, dir = configDir()): Promise
       ...(entry.auto_queue === true ? { autoQueue: true } : {}),
       ...(entry.auto_planner === true ? { autoPlanner: true } : {}),
       ...(entry.last_review_skill !== undefined ? { lastReviewSkill: entry.last_review_skill } : {}),
+      ...(taskSource !== undefined ? { taskSource } : {}),
     };
   } catch (error) {
     if (error instanceof FactoryError) {
