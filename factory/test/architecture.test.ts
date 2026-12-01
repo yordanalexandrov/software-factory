@@ -45,21 +45,59 @@ function typeOnly(keyword: string | undefined, clause: string): boolean {
 // Every module specifier of the source's static imports and re-exports (on one line or several),
 // side-effect imports and dynamic import() calls. Type-only imports and re-exports are not
 // counted: the Task leaves them to review (SF-142).
+// A static import or re-export: its type keyword, its clause and its specifier.
+const STATIC_IMPORT = /\b(?:import|export)\b(\s+type\b)?([^;'"]*?)\bfrom\s*['"]([^'"]+)['"]/g;
+// A dynamic import() of a literal specifier.
+const DYNAMIC_IMPORT = /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
+
 function specifiers(source: string): string[] {
   const text = code(source);
   return [
-    ...[...text.matchAll(/\b(?:import|export)\b(\s+type\b)?([^;'"]*?)\bfrom\s*['"]([^'"]+)['"]/g)]
+    ...[...text.matchAll(STATIC_IMPORT)]
       .filter((match) => !typeOnly(match[1], match[2]!))
       .map((match) => match[3]!),
-    ...[...text.matchAll(/\bimport\s*['"]([^'"]+)['"]/g), ...text.matchAll(/\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g)].map((match) => match[1]!),
+    ...[...text.matchAll(/\bimport\s*['"]([^'"]+)['"]/g), ...text.matchAll(DYNAMIC_IMPORT)].map((match) => match[1]!),
   ];
+}
+
+// The module of src/ (relative to it, as .ts) a relative specifier of a source at file names.
+function resolveModule(file: string, specifier: string): string {
+  return normalize(join(dirname(file), specifier)).replace(/\.js$/, '.ts');
 }
 
 // The modules of src/ (relative to it, as .ts) that a source at file (relative to src/) imports.
 function importedModules(file: string, source: string): string[] {
   return specifiers(source)
     .filter((specifier) => specifier.startsWith('.'))
-    .map((specifier) => normalize(join(dirname(file), specifier)).replace(/\.js$/, '.ts'));
+    .map((specifier) => resolveModule(file, specifier));
+}
+
+// The names an import or re-export clause takes: each member of { … } by its exported name (the
+// name before as, a type mark dropped), and * for a namespace import or export *.
+function clauseNames(clause: string): string[] {
+  const members = /\{([^}]*)\}/.exec(clause)?.[1]!.split(',')
+    .map((member) => member.trim().replace(/^type\s+/, '').split(/\s+as\s+/)[0]!.trim())
+    .filter((member) => member !== '') ?? [];
+  return [...(/^\s*\*/.test(clause) ? ['*'] : []), ...members];
+}
+
+// The Task file's readers, which only the task source takes from task-file.ts (GHA-2).
+const TASK_FILE = 'task-file.ts';
+const TASK_FILE_READERS: readonly string[] = ['readTask', 'appendFix'];
+const TASK_FILE_OWNERS: readonly string[] = [TASK_FILE, 'task-source.ts'];
+
+// What a source at file (relative to src/) takes of task-file.ts that only the task source may:
+// readTask or appendFix named by a static import or re-export (type-only ones too), * of a
+// namespace import or export *, and import() for a dynamic import.
+function taskFileReaders(file: string, source: string): string[] {
+  const text = code(source);
+  const isTaskFile = (specifier: string): boolean => specifier.startsWith('.') && resolveModule(file, specifier) === TASK_FILE;
+  return [
+    ...[...text.matchAll(STATIC_IMPORT)]
+      .filter((match) => isTaskFile(match[3]!))
+      .flatMap((match) => clauseNames(match[2]!).filter((name) => name === '*' || TASK_FILE_READERS.includes(name))),
+    ...[...text.matchAll(DYNAMIC_IMPORT)].filter((match) => isTaskFile(match[1]!)).map(() => 'import()'),
+  ];
 }
 
 // What a module of src/execution/ imports of the modules above it.
@@ -291,6 +329,40 @@ test("no module under src/execution/ imports the dashboard's modules, server.ts,
   const execution = (await sources()).filter(({ file }) => file.startsWith('execution/'));
   assert.ok(execution.length >= 10, `only ${execution.length} modules under src/execution/`);
   const found = execution.flatMap(({ file, source }) => importsAbove(file, source).map((module) => `src/${file} imports src/${module}`));
+  assert.deepEqual(found, []);
+});
+
+test('no module under src/ but task-source.ts and task-file.ts takes readTask or appendFix of task-file.ts, statically or by import()', async () => {
+  // The check first, on sources of its own.
+  const caught: Array<[string, string, string[]]> = [
+    ['cli.ts', "import { parseFrontMatter, readTask, TASK_DIR } from './task-file.js';", ['readTask']],
+    ['execution/turns.ts', "import {\n  appendFix,\n  TASK_DIR,\n} from '../task-file.js';", ['appendFix']],
+    ['queue.ts', "import { readTask as read } from './task-file.js';", ['readTask']],
+    ['setup.ts', "export { readTask, isDraft } from './task-file.js';", ['readTask']],
+    ['setup.ts', "export * from './task-file.js';", ['*']],
+    ['setup.ts', "import * as taskFile from './task-file.js';", ['*']],
+    ['execution/start.ts', "const { readTask } = await import('../task-file.js');", ['import()']],
+  ];
+  for (const [file, source, names] of caught) {
+    assert.deepEqual(taskFileReaders(file, source), names, source);
+  }
+  const passed: Array<[string, string]> = [
+    ['cli.ts', "import { parseFrontMatter, TASK_DIR, taskSha256 } from './task-file.js';"],
+    ['cli.ts', "// import { readTask } from './task-file.js';"],
+    ['cli.ts', "import { readTask } from './other/task-file.js';"],
+    ['execution/turns.ts', "import { readTask } from './task-file.js';"],
+    ['cli.ts', "import { taskSourceFor } from './task-source.js';"],
+    ['cli.ts', "import { readTaskCopy } from './task-file.js';"],
+  ];
+  for (const [file, source] of passed) {
+    assert.deepEqual(taskFileReaders(file, source), [], source);
+  }
+  const all = await sources();
+  for (const owner of TASK_FILE_OWNERS) {
+    assert.ok(all.some(({ file }) => file === owner), `src/${owner} is missing`);
+  }
+  const found = all.filter(({ file }) => !TASK_FILE_OWNERS.includes(file))
+    .flatMap(({ file, source }) => taskFileReaders(file, source).map((name) => `src/${file} takes ${name} of src/${TASK_FILE}`));
   assert.deepEqual(found, []);
 });
 

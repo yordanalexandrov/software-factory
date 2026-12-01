@@ -25,7 +25,8 @@ import { resolveTarget } from './mr.js';
 import type { Workspace } from './registry.js';
 import { matchesGlob } from './rules.js';
 import { type CheckRecord, type CheckStore, currentCheckSha256, recordVerdict } from './task-check.js';
-import { checkNeed, isDraft, mayTouch, parseFrontMatter, readTask, taskScope } from './task-file.js';
+import { checkNeed, isDraft, mayTouch, parseFrontMatter, taskScope } from './task-file.js';
+import { taskSourceFor } from './task-source.js';
 
 // How often the sweep looks at the queued tickets.
 export const SWEEP_MS = 600_000;
@@ -171,7 +172,7 @@ export class Rechecks {
   async #look(name: string, ticket: string): Promise<Look | undefined> {
     try {
       const workspace = await this.#options.resolve(name);
-      const task = await readTask(workspace, ticket);
+      const task = await taskSourceFor(workspace).read(ticket);
       if (isDraft(task) || !checkNeed(task, name).needed) {
         return undefined;
       }

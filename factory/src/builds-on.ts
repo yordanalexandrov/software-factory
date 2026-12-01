@@ -19,7 +19,8 @@ import { runGit } from './git.js';
 import { type Job, type JobState, JobStore } from './jobs.js';
 import type { Workspace } from './registry.js';
 import { ticketMerged } from './setup.js';
-import { ARCHIVE_DIR, isDraft, MAX_SLICES, parseFrontMatter, readTask, TASK_DIR, taskBuildsOn, TICKET_PATTERN } from './task-file.js';
+import { ARCHIVE_DIR, isDraft, MAX_SLICES, parseFrontMatter, TASK_DIR, taskBuildsOn, TICKET_PATTERN } from './task-file.js';
+import { taskSourceFor } from './task-source.js';
 
 // The states of the job a part builds on in which its prepared commit is the one to build on.
 export const BUILDS_ON_STATES: readonly JobState[] = ['ready_for_human_review', 'handed_over', 'pushed'];
@@ -156,7 +157,7 @@ async function chainTask(workspace: Workspace, ticket: string): Promise<ChainTas
   for (const archived of [false, true]) {
     let text: string;
     try {
-      text = await readTask(workspace, ticket, archived);
+      text = await taskSourceFor(workspace).read(ticket, { archived });
     } catch (error) {
       if (notFound(error)) {
         continue;

@@ -38,7 +38,8 @@ import { MAX_RUNNING, MIN_RUNNING, ON_LIMIT_RULES, type OnLimitRule, type QueueE
 import { resolveWorkspace, type Workspace, WORKSPACE_NAME_DESCRIPTION, WORKSPACE_NAME_PATTERN, workspaceNotifyMode } from './registry.js';
 import type { DependencyRow, Setup } from './setup.js';
 import { taskSha256 } from './task-check.js';
-import { isDraft, landsAfter, parseFrontMatter, readTask, TASK_DIR, taskBuildsOn, TICKET_DESCRIPTION, TICKET_PATTERN, type TicketRef } from './task-file.js';
+import { isDraft, landsAfter, parseFrontMatter, TASK_DIR, taskBuildsOn, TICKET_DESCRIPTION, TICKET_PATTERN, type TicketRef } from './task-file.js';
+import { taskSourceFor } from './task-source.js';
 import type { TicketHistory } from './ticket-history.js';
 
 // queue.json's format and store live in src/queue-store.ts, the plan check of an entry in
@@ -315,7 +316,7 @@ export class RunQueue {
       throw new FactoryError('already_queued', `${workspace}/${ticket} is already in the queue.`);
     }
     const target = resolved ?? (await this.#resolve(workspace));
-    const content = await readTask(target, ticket);
+    const content = await taskSourceFor(target).read(ticket);
     if (isDraft(content)) {
       throw new FactoryError('task_draft', `${TASK_DIR}/${ticket}.md is still the skeleton: the Context owner writes the Task with write_task first.`);
     }
@@ -354,7 +355,7 @@ export class RunQueue {
     checkRef(workspace, ticket);
     return this.#change((queue) => this.withTicket(workspace, ticket, async () => {
       queue.entries.splice(queuedIndex(queue, workspace, ticket), 1);
-      const content = await this.#resolve(workspace).then((resolved) => readTask(resolved, ticket)).catch((error: unknown) => {
+      const content = await this.#resolve(workspace).then((resolved) => taskSourceFor(resolved).read(ticket)).catch((error: unknown) => {
         if (!(error instanceof FactoryError)) {
           console.error(error);
         }
@@ -450,7 +451,7 @@ export class RunQueue {
 
   #taskInfo(entry: TicketRef): Promise<TaskInfo> {
     return this.#resolve(entry.workspace)
-      .then((workspace) => readTask(workspace, entry.ticket))
+      .then((workspace) => taskSourceFor(workspace).read(entry.ticket))
       .then((content): TaskInfo => {
         const fields = parseFrontMatter(content)!;
         const buildsOn = taskBuildsOn(fields);

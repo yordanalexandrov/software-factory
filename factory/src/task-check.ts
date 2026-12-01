@@ -42,7 +42,8 @@ import { sliceFindings } from './slices.js';
 import { checkDeniedRules, cutOutsideLinks, guardHooks } from './task-check-guard.js';
 import { type CodexCheck, codexCheckDue, codexCheckLines, type CodexCheckSettings, runCodexCheck } from './task-check-codex.js';
 import { movedIntoScope, scopeGlobs } from './task-check-recheck.js';
-import { ARCHIVE_DIR, checkNeed, isDraft, mayTouch, parseFrontMatter, readTask, TASK_DIR, taskDiff, taskScope, TICKET_DESCRIPTION, TICKET_PATTERN } from './task-file.js';
+import { ARCHIVE_DIR, checkNeed, isDraft, mayTouch, parseFrontMatter, TASK_DIR, taskDiff, taskScope, TICKET_DESCRIPTION, TICKET_PATTERN } from './task-file.js';
+import { taskSourceFor } from './task-source.js';
 import { addDetachedWorktree, removeWorktree } from './worktree.js';
 
 export const FINDING_KINDS = ['decision', 'contradiction', 'missing', 'overreach', 'unclear'] as const;
@@ -753,7 +754,7 @@ async function checkRecordOf(workspace: Workspace, ticket: string, task: string,
 async function currentTask(workspace: Workspace, ticket: string): Promise<{ text: string; sha256: string } | undefined> {
   for (const archived of [false, true]) {
     try {
-      const text = await readTask(workspace, ticket, archived);
+      const text = await taskSourceFor(workspace).read(ticket, { archived });
       return { text, sha256: await currentCheckSha256(workspace, ticket, text, archived) };
     } catch (error) {
       if (!(error instanceof FactoryError) || error.code !== 'task_not_found') {
@@ -882,7 +883,7 @@ export class TaskChecks {
     let task: string;
     try {
       workspace = await this.#options.resolve(name);
-      task = await readTask(workspace, ticket);
+      task = await taskSourceFor(workspace).read(ticket);
       refuseDraft(ticket, task);
     } catch (error) {
       this.#end(key, name, ticket, undefined);
@@ -951,7 +952,7 @@ export class TaskChecks {
   // record undefined when this version has none.
   async current(name: string, ticket: string): Promise<{ sha256: string; record: CheckRecord | undefined }> {
     const workspace = await this.#options.resolve(name);
-    const task = await readTask(workspace, ticket);
+    const task = await taskSourceFor(workspace).read(ticket);
     const sha256 = await currentCheckSha256(workspace, ticket, task);
     return { sha256, record: await this.store.read(name, ticket, sha256) };
   }

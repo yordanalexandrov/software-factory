@@ -10,7 +10,8 @@ import { writeFileAtomic } from './atomic.js';
 import { FactoryError } from './errors.js';
 import { type Workspace, WORKSPACE_NAME_PATTERN } from './registry.js';
 import { currentCheckSha256, taskSha256 } from './task-check.js';
-import { checkNeed, parseFrontMatter, readTask, TICKET_PATTERN, type TicketRef, taskSlice } from './task-file.js';
+import { checkNeed, parseFrontMatter, TICKET_PATTERN, type TicketRef, taskSlice } from './task-file.js';
+import { taskSourceFor } from './task-source.js';
 
 export const QUEUE_REMOVED_FILE = 'queue-removed.json';
 
@@ -97,7 +98,7 @@ export async function partIndex(entries: TicketRef[], workspace: Workspace, cont
     if (entry.workspace !== workspace.name) {
       continue;
     }
-    const other = await readTask(workspace, entry.ticket).then((text) => taskSlice(parseFrontMatter(text) ?? new Map()), () => undefined);
+    const other = await taskSourceFor(workspace).read(entry.ticket).then((text) => taskSlice(parseFrontMatter(text) ?? new Map()), () => undefined);
     if (other?.part_of !== own.part_of || other.slice === undefined) {
       continue;
     }
