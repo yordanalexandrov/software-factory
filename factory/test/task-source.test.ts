@@ -1,12 +1,12 @@
 // Unit tests for the task source (GHA-1): the file source gives exactly what task-file.ts gives.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { FactoryError } from '../src/errors.js';
-import type { Workspace } from '../src/registry.js';
+import { DEFAULT_SOURCE_LABELS, type Workspace } from '../src/registry.js';
 import { appendFix, readTask, taskSha256 } from '../src/task-file.js';
 import { taskSourceFor } from '../src/task-source.js';
 
@@ -87,4 +87,30 @@ test('appendFix writes the same content and records the same sha256 as task-file
   assert.equal(await read(viaSource), await read(viaFile));
   assert.deepEqual(recorded.source, recorded.file);
   assert.deepEqual(recorded.source, [taskSha256(actual)]);
+});
+
+test('file source: beginJob writes nothing; projectJobTask gives the Task file\'s exact bytes, also of a file readTask refuses, and the same error for a missing file', async () => {
+  const workspace = await newWorkspace('project');
+  const source = taskSourceFor(workspace);
+  const dir = join(workspace.workCheckout, '.software-factory');
+  const listed = await readdir(temp, { recursive: true });
+  await source.beginJob('PROJ-1', VALID);
+  assert.deepEqual(await readdir(temp, { recursive: true }), listed);
+
+  const bytes = Buffer.from(`${VALID}\r\nCRLF and é\n`, 'utf8');
+  await writeFile(join(dir, 'PROJ-1.md'), bytes);
+  assert.deepEqual(await source.projectJobTask('PROJ-1'), bytes);
+  // Unvalidated: a file without a front matter is copied as it is.
+  await writeFile(join(dir, 'PROJ-2.md'), 'no front matter\n');
+  await failure(readTask(workspace, 'PROJ-2'));
+  assert.deepEqual(await source.projectJobTask('PROJ-2'), Buffer.from('no front matter\n'));
+  // A missing file: the error a raw read of it gives.
+  const expected = await readFile(join(dir, 'PROJ-9.md')).then(() => undefined, (error: NodeJS.ErrnoException) => error);
+  await assert.rejects(source.projectJobTask('PROJ-9'), { code: expected!.code, message: expected!.message });
+});
+
+test('taskSourceFor gives the GitHub issue source to a resolved workspace with taskSource', async () => {
+  const workspace = await newWorkspace('github');
+  const source = taskSourceFor({ ...workspace, taskSource: { kind: 'github-issues', prefix: 'EL', labels: { ...DEFAULT_SOURCE_LABELS } } });
+  assert.equal(source.kind, 'github-issues');
 });

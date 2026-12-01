@@ -1110,7 +1110,7 @@ a new `sf serve` and an old runner.
 ## State format version
 
 The state directory holds `state-version` (SF-101, `src/state-version.ts`), a whole number: the
-format of the state files the factory last wrote. This release writes `11`. `sf serve` and every
+format of the state files the factory last wrote. This release writes `12`. `sf serve` and every
 runner (`sf run`) read it at start: a missing file gets the current version; an equal one goes on;
 a lower one runs the migrations from it to the current one in order (`MIGRATIONS`), then
 writes the new number; a higher one refuses to start with `state_too_new` ("the state
@@ -1136,7 +1136,10 @@ nothing. Version 6 (SF-291): `job.json` may hold `stalled_fixes`, `least_open`, 
 pin in `pins.json` may hold `url` (a pin of another page); its migration from 6 changes nothing.
 Version 10 (SF-313): `job.json` may hold `quick_fix` (a quick fix under way); its migration from 9
 changes nothing. Version 11 (SF-314): `job.json` may hold `clean`, `meta.json` `delta` and a stored
-review or gate item `outside_delta`; its migration from 10 changes nothing.
+review or gate item `outside_delta`; its migration from 10 changes nothing. Version 12 (GHA-30): a
+job directory may hold `source.json` (a GitHub ticket's frozen Task and its Fix sections, section
+[GitHub issues](#github-issues)), where an older factory would look for a Task file instead; its
+migration from 11 changes nothing.
 
 A new file or event that no older factory reads, and that changes the meaning of nothing it does
 read, is not a change of the format. So SF-128 kept `STATE_VERSION` at 1: its `tests-<N>.json`
@@ -6981,9 +6984,32 @@ name alone, so a crafted link cannot pose as the site's.
 A workspace with `task_source` (section [Workspace registry](#workspace-registry)) has a GitHub
 issue task source (`src/github-source.ts`): it reads the Task of an issue of the checkout's
 `origin` repository with `SF_GITHUB_TOKEN` (section [Environment](#environment)), with `GET`
-requests only. **Nothing starts from it yet**: the factory still reads every workspace's Tasks
-from its Task files, and the source's job Task (`readJobTask`) and Fix sections (`appendFix`)
-refuse with `source_job_task_missing`.
+requests only. The workspace's tickets are its issues: `sf start`, the board's Start and the Task
+check read the issue's Task through the source, and its jobs work from their frozen Task (below).
+
+**Started by hand only.** A GitHub ticket starts only by a person's `sf start <workspace>
+<ticket>` or the board's Start. The run queue refuses it with `github_queue_off` ("The run queue
+does not take GitHub issue tickets yet; start the ticket by hand."): `sf queue add`, the board's
+queue action, the planner's `queue_add` and `auto_queue` alike. The queue's own start refuses it
+too, before any read of the issue: an entry queued while its workspace still read Task files, whose
+workspace got `task_source` since, leaves the queue with that error and no job. Start of an issue that is not
+ready refuses with the source's code (`issue_closed`, `issue_not_labelled`, `issue_not_trusted`)
+and leaves no job.
+
+**The frozen Task.** Start reads the ready issue's Task once (the text the Task check approved)
+and, once the job's record exists, keeps it in the job directory as `source.json`
+(`src/job-source.ts`): the ticket, the issue number and fingerprint from the Task's front matter,
+the text, and each Fix section added since (`{fix, title?, content}`). The job's Task is that text
+with every Fix section appended exactly as a Task file gets one (`## Fix N` or `## Fix N: <title>`),
+so it reads like a file job's Task after the same rounds. Every turn, the reviewers, the Fix count
+and Resume read it, and Start copies it into the worktree's `.software-factory/<ticket>.md`, the
+job's `task.md` and `review-task.md`, as a file job's Task file is copied. A Fix round appends its
+section to `source.json`; nothing is written to the issue, to GitHub, or to the checkout's
+`.software-factory/`, and no turn reads the issue. The source finds `source.json` through the state
+directory (`SF_STATE_DIR`), never through the issue's text. An edit of the issue during a job is
+not seen yet: Resume compares the frozen Task with what the Implementer was last given, so it says
+`task_changed: false` unless a Fix section was added. The archive of a GitHub job, merged or by
+hand, finds no Task file and archives the job alone.
 
 **Keys.** Issue `#<n>` is the ticket `<prefix>-<n>`: the workspace's prefix, `-`, then 1 to 10
 digits without a leading zero. Any other key is `task_not_found`, without a request.

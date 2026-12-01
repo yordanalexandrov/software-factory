@@ -23,7 +23,7 @@ import { collectRules, writeJobRules } from '../rules-docs.js';
 import { Runners } from '../runner.js';
 import { jobSkills, recordSkills } from '../skills.js';
 import { isDraft, parseFrontMatter, TASK_DIR, taskBuildsOn, type TaskFixSession, taskFixSession, taskImportant, type TaskReview, taskReview, taskSha256, TICKET_DESCRIPTION, TICKET_PATTERN } from '../task-file.js';
-import { taskSourceFor } from '../task-source.js';
+import { refuseQueuedGithub, taskSourceFor } from '../task-source.js';
 import { addWorktree, deleteBranch, removeWorktree } from '../worktree.js';
 import type { JobStorePort, LockPort, RunnerPort, SettingsPort } from './ports.js';
 import { checkNotInCheckout } from './errors.js';
@@ -272,16 +272,18 @@ export class StartPart {
     return claudeReviews(job) || gate === undefined || 'verdict' in gate;
   }
 
-  // Creates the job record and its worktree, then runs the first iteration. The validation and
-  // the record are under the lock, the fetch and the worktree creation under the workspace's Git
-  // lock only, so a long fetch holds no other job. queued: the run queue's own start,
-  // refused with job_limit unless fewer than max_running jobs run; a start by hand has no limit.
+  // Creates the job record and its worktree, then runs the first iteration. The validation and the record are under the lock, the
+  // fetch and the worktree creation under the workspace's Git lock only, so a long fetch holds no other job. queued: the run queue's
+  // own start, refused with job_limit unless fewer than max_running jobs run (a start by hand has no limit), and for a GitHub ticket.
   async start(workspaceName: string, ticket: string, { queued = false }: { queued?: boolean } = {}): Promise<{ branch: string; state: JobState; check_after_minutes: number; worktree: string }> {
     const claimed = await this.#locks.locked(async () => {
       if (!TICKET_PATTERN.test(ticket)) {
         throw new FactoryError('invalid_ticket', `ticket must be ${TICKET_DESCRIPTION}.`);
       }
       const workspace = await this.#settings.resolve(workspaceName);
+      if (queued) {
+        refuseQueuedGithub(workspace); // before any read of the issue and the claim
+      }
       const plan = await this.#plan(workspace, ticket);
       // Every image the Task file refers to must be usable: attachment_invalid otherwise.
       const images = await resolveTaskImages(workspace.workCheckout, ticket, plan.content);
@@ -369,6 +371,7 @@ export class StartPart {
     };
     checkTransition(null, 'starting', 'create');
     await this.#store.jobs.write(job);
+    await taskSourceFor(workspace).beginJob(ticket, plan.content);
     await this.#store.jobs.appendEvent(workspace.name, ticket, { ts: created, iteration: 0, state: { from: null, to: 'starting' } });
     await this.#store.jobs.appendEvent(workspace.name, ticket, { ts: created, iteration: 0, type: 'review_setup', ...setup });
     await this.#store.jobs.appendEvent(workspace.name, ticket, { ts: created, iteration: 0, type: 'fix_session_setup', ...fixSession });
@@ -376,12 +379,10 @@ export class StartPart {
     return { workspace, ticket, base, continues, buildsOn, branch, worktree, images };
   }
 
-  // The claimed job's worktree, then its first turn. kept (sf restart --keep-files): the
-  // files of the previous job, saved in a directory of their own, are copied into the worktree
-  // before the first turn, whose prompt names them; the directory goes once they are copied, and
-  // stays (named in the error) when the job could not start. queued (the run queue's own start): a
-  // fetch of the start branch that fails (fetch_failed, before any branch or worktree exists)
-  // removes the record claimed, so no job is left and the queue tries again (src/queue.ts).
+  // The claimed job's worktree, then its first turn. kept (sf restart --keep-files): the files of the previous job, saved in a
+  // directory of their own, are copied into the worktree before the first turn, whose prompt names them; the directory goes once
+  // they are copied, and stays (named in the error) when the job could not start. queued (the run queue's own start): a failed fetch
+  // of the start branch (fetch_failed, before any branch or worktree exists) removes the record claimed; the queue tries again.
   async #launch(claimed: Claimed, { kept, queued = false }: { kept?: Kept; queued?: boolean } = {}): Promise<{ branch: string; state: JobState; check_after_minutes: number; worktree: string }> {
     const { workspace, ticket, base, continues, buildsOn, branch, worktree } = claimed;
     const keptNote = kept !== undefined && kept.paths.length > 0 ? ` The files kept from the previous job are in ${kept.dir}.` : '';
@@ -533,15 +534,14 @@ export class StartPart {
     return next;
   }
 
-  // Copies the checkout's Task file into the worktree, where the Implementer reads it, and the same
-  // bytes into the job directory as the reviewers' copy (review-task.md). Called alone on Resume of
-  // a review round, it leaves task.md, what the Implementer was last given, as it is, so its next
-  // prompt carries the change. Returns the text copied; undefined without a worktree.
+  // Copies the job's Task (the source's projectJobTask) into the worktree, where the Implementer reads it, and the same bytes into
+  // the job directory as the reviewers' copy (review-task.md). Called alone on Resume of a review round, it leaves task.md, what the
+  // Implementer was last given, as it is, so its next prompt carries the change. Returns the text copied; undefined without a worktree.
   async copyTask(workspace: Workspace, job: Job): Promise<string | undefined> {
     if (job.worktree === null) {
       return undefined;
     }
-    const content = await readFile(join(workspace.workCheckout, TASK_DIR, `${job.ticket}.md`));
+    const content = await taskSourceFor(workspace).projectJobTask(job.ticket);
     const path = join(await ownTaskDir(job.worktree), `${job.ticket}.md`);
     const info = await lstatOrMissing(path);
     if (info !== undefined && !info.isFile()) {

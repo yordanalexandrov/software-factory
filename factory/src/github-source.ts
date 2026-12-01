@@ -7,18 +7,24 @@
 // MAX_REQUEST_BYTES. The client (github-issues.ts) does every request, with its own caches; this
 // source keeps a successful issue and blockers read for READ_CACHE_MS.
 //
-// taskSourceFor (task-source.ts) does not return this source yet: no workspace reads its Tasks
-// from GitHub, and readJobTask and appendFix refuse until the source keeps a job's Task.
+// taskSourceFor (task-source.ts) returns this source for a workspace with task_source. A job's
+// Task is frozen at Start (beginJob) in the job's source.json (job-source.ts), found through the
+// state directory, never through issue text: readJobTask, projectJobTask and appendFix work on it
+// alone, with no request to GitHub, and the issue is never written.
 import { createHash } from 'node:crypto';
+import { mkdir } from 'node:fs/promises';
+import { stateDir } from './config.js';
 import { FactoryError } from './errors.js';
 import { type ForgeSettings, forgeSettings } from './forge.js';
 import { type GithubBlocker, type GithubIssue, type GithubIssueClient, githubIssueClient } from './github-issues.js';
 import { cleanIssueText, cutUnits } from './issue-import.js';
+import { effectiveTask, type JobSource, readJobSource, writeJobSource } from './job-source.js';
+import { JobStore } from './jobs.js';
 import { Redactor } from './redact.js';
 import type { GithubIssuesSettings, Workspace } from './registry.js';
 import { oneLine } from './review.js';
 import { MAX_REQUEST_BYTES, MAX_TITLE_CHARS } from './setup.js';
-import { parseFrontMatter } from './task-file.js';
+import { checkTaskContent, MAX_FIX_BYTES, parseFrontMatter, type RecordWrite, taskSha256 } from './task-file.js';
 import type { TaskSource } from './task-source.js';
 
 // How long a successful issueTask or blockers read is kept.
@@ -76,6 +82,14 @@ export function contentFingerprint(title: string, body: string): string {
   return createHash('sha256').update(JSON.stringify([title, body]), 'utf8').digest('hex');
 }
 
+// forge and now: the GitHub settings and the clock (tests); stateDir: the state directory whose
+// job directories hold the frozen Tasks, by default the process environment's (stateDir of config.ts).
+export interface GithubSourceOptions {
+  forge?: ForgeSettings;
+  now?: () => number;
+  stateDir?: string;
+}
+
 interface CacheEntry<T> {
   promise: Promise<T>;
   // When the read succeeded; undefined while it is in progress.
@@ -88,11 +102,12 @@ export class GithubIssueSource implements TaskSource {
   readonly #settings: GithubIssuesSettings;
   readonly #forge: ForgeSettings;
   readonly #now: () => number;
+  readonly #jobs: JobStore;
   readonly #key: RegExp;
   #client: Promise<GithubIssueClient> | undefined;
   readonly #cache = new Map<string, CacheEntry<unknown>>();
 
-  constructor(workspace: Workspace, options: { forge?: ForgeSettings; now?: () => number } = {}) {
+  constructor(workspace: Workspace, options: GithubSourceOptions = {}) {
     if (workspace.taskSource === undefined) {
       throw new FactoryError('source_unavailable', `Workspace "${workspace.name}" has no GitHub task source.`);
     }
@@ -100,6 +115,7 @@ export class GithubIssueSource implements TaskSource {
     this.#settings = workspace.taskSource;
     this.#forge = options.forge ?? forgeSettings(process.env);
     this.#now = options.now ?? Date.now;
+    this.#jobs = new JobStore(options.stateDir ?? stateDir(process.env));
     // The prefix is A-Z, 0-9 and _ (registry.ts): nothing to escape.
     this.#key = new RegExp(`^${this.#settings.prefix}-([1-9][0-9]{0,9})$`);
   }
@@ -131,15 +147,67 @@ export class GithubIssueSource implements TaskSource {
     throw new FactoryError(reason, `GitHub issue #${task.number} is not ready: ${REFUSAL_WORDS[reason]}.`);
   }
 
-  // A key of another form is task_not_found here too, as in every operation.
-  async readJobTask(ticket: string): Promise<string> {
-    this.#number(ticket);
-    throw new FactoryError('source_job_task_missing', 'The GitHub source keeps no job Task yet.');
+  // Freezes content, the Task text Start read, as the job's Task in its source.json, with the issue
+  // number and fingerprint of its front matter (job_source_invalid when either is missing or
+  // malformed) and no Fix section; any earlier record is replaced.
+  async beginJob(ticket: string, content: string): Promise<void> {
+    const number = this.#number(ticket);
+    const fields = parseFrontMatter(content);
+    const issue = fields?.get('issue');
+    const fingerprint = fields?.get('fingerprint');
+    if (issue !== String(number) || fingerprint === undefined || !/^[0-9a-f]{64}$/.test(fingerprint)) {
+      throw new FactoryError('job_source_invalid', `The Task of ${ticket} must carry "issue: ${number}" and a sha256 "fingerprint:" in its front matter.`);
+    }
+    const dir = this.#jobs.dir(this.#workspace.name, ticket);
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    await serialized(() => writeJobSource(dir, { version: 1, kind: 'github-issues', ticket, issue: number, fingerprint, text: content, fixes: [] }));
   }
 
-  async appendFix(ticket: string, _fix: number, _content: string, _title?: string): Promise<string> {
+  // The job's effective Task (its frozen text and Fix sections); a key of another form is
+  // task_not_found here too, as in every operation.
+  async readJobTask(ticket: string): Promise<string> {
+    return effectiveTask(await this.#jobSource(ticket));
+  }
+
+  async projectJobTask(ticket: string): Promise<Buffer> {
+    return Buffer.from(await this.readJobTask(ticket), 'utf8');
+  }
+
+  // Adds the Fix section to the job's source.json, with the content checks of appendFix of
+  // task-file.ts and the size bound of a Task; record gets the sha256 of the new effective Task.
+  async appendFix(ticket: string, fix: number, content: string, title?: string, options: { record?: RecordWrite } = {}): Promise<string> {
     this.#number(ticket);
-    throw new FactoryError('source_job_task_missing', 'The GitHub source keeps no job Task yet.');
+    return serialized(async () => {
+      if (content.includes('\0') || /\p{Surrogate}/u.test(content) || content.length === 0 || Buffer.byteLength(content, 'utf8') > MAX_FIX_BYTES) {
+        throw new FactoryError('invalid_content', `content must be 1 to ${MAX_FIX_BYTES} bytes of well-formed UTF-8 without NUL characters.`);
+      }
+      const record = await this.#jobSource(ticket);
+      const next: JobSource = { ...record, fixes: [...record.fixes, { fix, ...(title !== undefined ? { title } : {}), content }] };
+      const text = effectiveTask(next);
+      checkTaskContent(ticket, text);
+      await writeJobSource(this.#jobs.dir(this.#workspace.name, ticket), next);
+      try {
+        await options.record?.(taskSha256(text));
+      } catch (error) {
+        // A failed history append does not undo the write that happened: it is logged.
+        console.error(error);
+      }
+      return text;
+    });
+  }
+
+  // The job's source.json; source_job_task_missing without one, source_json_invalid when it is not
+  // this ticket's.
+  async #jobSource(ticket: string): Promise<JobSource> {
+    this.#number(ticket);
+    const record = await readJobSource(this.#jobs.dir(this.#workspace.name, ticket));
+    if (record === undefined) {
+      throw new FactoryError('source_job_task_missing', `The job of ${ticket} has no frozen Task: it was not started from GitHub issue ${ticket}.`);
+    }
+    if (record.ticket !== ticket) {
+      throw new FactoryError('source_json_invalid', `source.json of the job of ${ticket} names another ticket.`);
+    }
+    return record;
   }
 
   // The open issues with the ready label: those of trusted authors, oldest first, and the others.
@@ -292,6 +360,16 @@ function frontTitle(title: string, ticket: string): string {
   return value.replace(/^(["'])(.*)\1$/, '$2').trim() === '' ? ticket : value;
 }
 
-export function githubIssueSource(workspace: Workspace, options: { forge?: ForgeSettings; now?: () => number } = {}): GithubIssueSource {
+// One write of a source.json at a time in this process: every taskSourceFor call makes a new
+// source, so the chain is the module's.
+let writes: Promise<unknown> = Promise.resolve();
+
+function serialized<T>(work: () => Promise<T>): Promise<T> {
+  const next = writes.catch(() => undefined).then(work);
+  writes = next;
+  return next;
+}
+
+export function githubIssueSource(workspace: Workspace, options: GithubSourceOptions = {}): GithubIssueSource {
   return new GithubIssueSource(workspace, options);
 }
