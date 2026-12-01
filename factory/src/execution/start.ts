@@ -23,7 +23,8 @@ import { collectRules, writeJobRules } from '../rules-docs.js';
 import { Runners } from '../runner.js';
 import { jobSkills, recordSkills } from '../skills.js';
 import { isDraft, parseFrontMatter, TASK_DIR, taskBuildsOn, type TaskFixSession, taskFixSession, taskImportant, type TaskReview, taskReview, taskSha256, TICKET_DESCRIPTION, TICKET_PATTERN } from '../task-file.js';
-import { refuseQueuedGithub, taskSourceFor } from '../task-source.js';
+import { queuedStartChecks } from '../queue-plan.js';
+import { taskSourceFor } from '../task-source.js';
 import { addWorktree, deleteBranch, removeWorktree } from '../worktree.js';
 import type { JobStorePort, LockPort, RunnerPort, SettingsPort } from './ports.js';
 import { checkNotInCheckout } from './errors.js';
@@ -274,16 +275,13 @@ export class StartPart {
 
   // Creates the job record and its worktree, then runs the first iteration. The validation and the record are under the lock, the
   // fetch and the worktree creation under the workspace's Git lock only, so a long fetch holds no other job. queued: the run queue's
-  // own start, refused with job_limit unless fewer than max_running jobs run (a start by hand has no limit), and for a GitHub ticket.
-  async start(workspaceName: string, ticket: string, { queued = false }: { queued?: boolean } = {}): Promise<{ branch: string; state: JobState; check_after_minutes: number; worktree: string }> {
+  // own start, refused with job_limit unless fewer than max_running jobs run (a start by hand has no limit) and queuedStartChecks.
+  async start(workspaceName: string, ticket: string, { queued = false, checkSha256 }: { queued?: boolean; checkSha256?: string } = {}): Promise<{ branch: string; state: JobState; check_after_minutes: number; worktree: string }> {
     const claimed = await this.#locks.locked(async () => {
       if (!TICKET_PATTERN.test(ticket)) {
         throw new FactoryError('invalid_ticket', `ticket must be ${TICKET_DESCRIPTION}.`);
       }
       const workspace = await this.#settings.resolve(workspaceName);
-      if (queued) {
-        refuseQueuedGithub(workspace); // before any read of the issue and the claim
-      }
       const plan = await this.#plan(workspace, ticket);
       // Every image the Task file refers to must be usable: attachment_invalid otherwise.
       const images = await resolveTaskImages(workspace.workCheckout, ticket, plan.content);
@@ -292,7 +290,7 @@ export class StartPart {
         throw new FactoryError('job_exists', `The job for ${workspace.name}/${ticket} is ${existing.state}.`);
       }
       if (queued) {
-        await this.#checkSlot(workspace.name, ticket);
+        await this.#checkSlot(workspace, ticket, plan.content, checkSha256);
       }
       if (existing !== undefined) {
         await this.#store.jobs.archive(workspace.name, ticket);
@@ -329,12 +327,13 @@ export class StartPart {
   // ticket's own aside, are fewer than max_running (ExecutionOptions.maxRunning: sf serve reads
   // queue.json; without it, config.maxJobs); job_limit otherwise. Only the queue's own start runs
   // it, only under the lock.
-  async #checkSlot(workspaceName: string, ticket: string): Promise<void> {
+  async #checkSlot(workspace: Workspace, ticket: string, content: string, checkSha256: string | undefined): Promise<void> {
     const limit = this.#settings.maxRunning === undefined ? this.#settings.config.maxJobs : await this.#settings.maxRunning();
-    const running = runningJobs(await this.#store.jobs.list()).filter((job) => !(job.workspace === workspaceName && job.ticket === ticket));
+    const running = runningJobs(await this.#store.jobs.list()).filter((job) => !(job.workspace === workspace.name && job.ticket === ticket));
     if (running.length >= limit) {
       throw new FactoryError('job_limit', `${running.length} job${running.length === 1 ? '' : 's'} run (${running.map((job) => `${job.ticket} ${job.state}`).join(', ')}); the limit is ${limit}.`);
     }
+    await queuedStartChecks(workspace, ticket, running, content, checkSha256);
   }
 
   // git fetch of the base from origin in the workspace's checkout (the run queue, before it

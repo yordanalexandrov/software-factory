@@ -8,12 +8,15 @@ import { conversationUrl, MAX_CONVERSATION_URL, resultConversation, ticketConver
 import type { DashboardActions, DashboardChecks, DashboardQueue, DashboardSetup } from './dashboard.js';
 import { CONFIRM_ACTIONS } from './dashboard-routes.js';
 import { currentExplanation, ledgerStopEntries } from './explain.js';
-import { claudeReviews, type Job, type JobStore } from './jobs.js';
+import { stateDir } from './config.js';
+import { type DiscoveryFile, readDiscovery } from './discovery.js';
+import { claudeReviews, type Job, JobStore, TERMINAL_STATES } from './jobs.js';
 import { lastReviewCount, shownLastReview } from './last-review-choices.js';
 import { jobLead } from './lead-time.js';
 import { shownSuggestion, waits } from './planner.js';
 import { historyOf, phaseOf, type Progress, progressOf, readSteps } from './progress.js';
-import { configDir } from './registry.js';
+import type { QueueView } from './queue.js';
+import { configDir, loadRegistry, type Registry } from './registry.js';
 import type { TicketRow, WorkspaceRow } from './setup.js';
 import type { CheckSummary } from './task-check.js';
 import { turnLimitLine } from './turn-limit.js';
@@ -421,12 +424,19 @@ async function checkOf(checks: DashboardChecks, workspace: string, ticket: strin
 // of a start that could not fetch or null); job_lands_after: the same for the
 // tickets with a live job, for the job page's Waits for and the board's Needed by; chains: each
 // chain of parts with an active Task file (src/chains.ts), for the board's line; queue: the run
-// queue's limit, running count, hold and next ticket (null without a queue).
+// queue's limit, running count, hold and next ticket (null without a queue). queue_hold, on every
+// row: what else holds a queued ticket (a GitHub ticket's source_reason, else its workspace's own
+// limit) or null. After the Task-file rows, one row per GitHub ticket of discovery.json or the
+// queue without a live job or a Task-file row, with its source; discovery: each GitHub
+// workspace's last round (src/discovery.ts), without the authors' logins.
 export async function ticketsPayload(setup: DashboardSetup, checks: DashboardChecks | undefined, queue: DashboardQueue | undefined) {
   const view = queue === undefined ? undefined : await queue.view();
-  const same = (row: TicketRow) => (other: { workspace: string; ticket: string }): boolean => other.workspace === row.workspace && other.ticket === row.ticket;
+  const same = (row: { workspace: string; ticket: string }) => (other: { workspace: string; ticket: string }): boolean => other.workspace === row.workspace && other.ticket === row.ticket;
+  const files = await setup.tickets();
+  const found = await readDiscovery(stateDir());
   const tickets = [];
-  for (const row of await setup.tickets()) {
+  const rows: Array<TicketRow & { source?: GithubRow['source'] }> = [...files, ...(await githubRows(files, view, found))];
+  for (const row of rows) {
     const failed = view?.errors.find(same(row));
     const entry = view?.entries.find(same(row));
     tickets.push({
@@ -436,6 +446,7 @@ export async function ticketsPayload(setup: DashboardSetup, checks: DashboardChe
       queue_reason: entry?.plan_reason ?? null,
       queue_force: entry?.force ?? false,
       queue_retry: entry?.retry ?? null,
+      queue_hold: entry?.source_reason ?? (typeof entry?.workspace_limit === 'number' ? `waits: ${row.workspace} runs its limit of ${entry.workspace_limit}` : null),
     });
   }
   return {
@@ -443,12 +454,43 @@ export async function ticketsPayload(setup: DashboardSetup, checks: DashboardChe
     queue: view === undefined ? null : {
       max_running: view.max_running, running: view.running, held: view.held, hold_reason: view.hold_reason, next: view.next, on_limit: view.on_limit, limit_hold: view.limit_hold,
     },
+    discovery: Object.entries(found.workspaces).map(([workspace, line]) => ({
+      workspace, last_at: line.last_at, ok_at: line.ok_at, error: line.error, next_at: line.next_at, ready: line.tickets.length, ignored: line.ignored.map(({ number, url }) => ({ number, url })),
+    })),
   };
+}
+
+type GithubRow = TicketRow & { source: { kind: 'github-issues'; number: number; url: string | null } };
+
+// The rows of the GitHub tickets the factory knows (discovery's ready tickets, then the queued
+// tickets of a GitHub workspace with its key form) that have no live job and no Task-file row:
+// titled by discovery (else the key), with their issue's number and page (null when unknown).
+async function githubRows(files: TicketRow[], view: QueueView | undefined, found: DiscoveryFile): Promise<GithubRow[]> {
+  const { workspaces } = await loadRegistry(configDir()).catch((): Registry => ({ workspaces: {} }));
+  if (!Object.values(workspaces).some((entry) => entry.task_source !== undefined)) {
+    return [];
+  }
+  const live = new Set((await new JobStore(stateDir()).list()).filter((job) => !TERMINAL_STATES.includes(job.state)).map((job) => `${job.workspace}/${job.ticket}`));
+  const rows = new Map<string, GithubRow>();
+  const known = [...Object.entries(found.workspaces).flatMap(([workspace, line]) => line.tickets.map((item) => ({ workspace, ...item }))), ...(view?.entries ?? [])];
+  for (const item of known) {
+    const prefix = Object.hasOwn(workspaces, item.workspace) ? workspaces[item.workspace]!.task_source?.prefix : undefined;
+    const number = prefix === undefined ? undefined : new RegExp(`^${prefix}-([1-9][0-9]{0,9})$`).exec(item.ticket)?.[1];
+    const key = `${item.workspace}/${item.ticket}`;
+    if (number === undefined || rows.has(key) || live.has(key) || files.some((row) => row.workspace === item.workspace && row.ticket === item.ticket)) {
+      continue;
+    }
+    rows.set(key, {
+      workspace: item.workspace, ticket: item.ticket, title: 'title' in item ? item.title : item.ticket, base: '', draft: false, request: null, owner: 'chatgpt', planning_chat: null, job: null,
+      lands_after: [], attachments: [], source: { kind: 'github-issues', number: Number(number), url: 'url' in item ? item.url : null },
+    });
+  }
+  return [...rows.values()];
 }
 
 // A row of the tickets payload: the ticket, its conversation and, with the Task checks, its check.
 // The ChatGPT link only when ChatGPT plans it: Claude Code gets the message to copy.
-export async function ticketEntry(row: TicketRow, checks: DashboardChecks | undefined) {
+export async function ticketEntry<Row extends TicketRow>(row: Row, checks: DashboardChecks | undefined) {
   const message = ticketConversation(row.workspace, row.ticket, row.request ?? undefined, row.attachments.map((attachment) => attachment.name), row.owner);
   const url = row.owner === 'chatgpt' ? conversationUrl(message) : null;
   // A very long message does not fit a link; the page offers it to copy instead.

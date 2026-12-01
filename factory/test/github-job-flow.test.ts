@@ -2,8 +2,9 @@
 // Code and a fake GitHub on loopback. Start freezes the ready issue's Task in the job's source.json;
 // the worktree, task.md and review-task.md hold that frozen Task; a fix round adds its section there
 // and never to the checkout; an edit of the issue after Start changes nothing the job reads; Resume
-// sees no change. An issue that is not ready refuses the start and leaves no job; the run queue
-// refuses GitHub tickets (github_queue_off) and still starts a file ticket of another workspace.
+// sees no change. An issue that is not ready refuses the start and leaves no job; sf serve's
+// discovery queues a ready issue by itself beside a file ticket of another workspace, and the
+// queue's own start of a GitHub ticket records its claim.
 //
 // The checkout's origin is the scp form of a github.com URL (git@github.com:acme/app.git), which the
 // source reads as acme/app; Git reaches it through a core.sshCommand of the test's HOME that serves
@@ -13,6 +14,7 @@ import assert from 'node:assert/strict';
 import { appendFile, chmod, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
+import { ClaimStore } from '../src/claims.js';
 import { contentFingerprint } from '../src/github-source.js';
 import { effectiveTask, readJobSource } from '../src/job-source.js';
 import { JobStore } from '../src/jobs.js';
@@ -40,6 +42,7 @@ function resetFake(): void {
   fake.routes.length = 0;
   fake.repository = { full_name: REPO, default_branch: 'main' };
   fake.issues = {};
+  fake.issuePages = [];
   fake.permissions = { octo: { permission: 'write' } };
 }
 
@@ -144,9 +147,10 @@ test('Start of a closed, an unlabelled or an untrusted issue is refused with its
   }
 });
 
-test('the run queue refuses a GitHub ticket with github_queue_off; a file ticket of another workspace queues and starts as before', async () => {
+test('sf serve\'s discovery queues a ready GitHub issue by itself (queue_add again answers its place); it waits for its check while a file ticket of another workspace queues and starts as before', async () => {
   resetFake();
   fake.issues[3] = githubIssue(REPO, 3);
+  fake.issuePages = [[githubIssue(REPO, 3)]];
   const env = await githubEnv('github-queue');
   const github = await githubCheckout(env, 'github-queue-gh');
   const files = await newRepo(env, 'github-queue-files', false);
@@ -164,27 +168,29 @@ test('the run queue refuses a GitHub ticket with github_queue_off; a file ticket
   await script(env, [{ write: { 'a.txt': 'a\n' }, text: 'Report of iteration 1' }]);
   const served = await serve(env);
   try {
-    const refusal = await refused(served, 'queue_add', { workspace: 'gh', ticket: 'EL-3' });
-    assert.equal(refusal.code, 'github_queue_off');
-    assert.match(refusal.message, /start the ticket by hand/);
-    const cli = await runCli(env, ['queue', 'add', 'gh', 'EL-3']);
-    assert.equal(cli.code, 1);
-    assert.equal(cli.stderr, `sf: ${refusal.message}\n`);
-    assert.deepEqual((await call(served, 'queue_list', {})).entries, []);
-    assert.deepEqual(fake.requests, []);
+    const entries = async (): Promise<string[]> => ((await call(served, 'queue_list', {})).entries as Array<{ workspace: string; ticket: string }>).map((row) => `${row.workspace}/${row.ticket}`);
+    await until('discovery to queue EL-3', async () => (await entries()).includes('gh/EL-3'));
+    // Adding it again is the Retry: its place, the entry kept.
+    assert.deepEqual(await call(served, 'queue_add', { workspace: 'gh', ticket: 'EL-3' }), { position: 1 });
+    const cli = await runCli(env, ['queue', 'list']);
+    assert.equal(cli.code, 0);
+    assert.match(cli.stdout, /1\. gh\/EL-3/);
+    assert.ok(JSON.parse(await readFile(join(env.state, 'discovery.json'), 'utf8')).workspaces.gh.ok_at);
 
-    assert.deepEqual(await call(served, 'queue_add', { workspace: 'app', ticket: 'Q-1' }), { position: 1 });
+    assert.deepEqual(await call(served, 'queue_add', { workspace: 'app', ticket: 'Q-1' }), { position: 2 });
     await until('the queue to start Q-1', async () => (await new JobStore(env.state).read('app', 'Q-1')) !== undefined);
     await waitFor(served, 'Q-1', 'awaiting_review', 1);
+    // EL-3's check is of another version of its Task: it waits in the queue, no job.
     assert.equal(await new JobStore(env.state).read('gh', 'EL-3'), undefined);
+    assert.deepEqual(await entries(), ['gh/EL-3']);
   } finally {
     await stop(served);
   }
 });
 
-test('a ticket queued while its workspace read Task files, whose workspace then gets task_source, is refused at the queue\'s start with github_queue_off and leaves no job', async () => {
+test('a ticket queued while its workspace read Task files, whose workspace then gets task_source, starts at the queue\'s start as a GitHub job, with an active claim of its job', async () => {
   resetFake();
-  // A ready issue: without the refusal, the queue's start would start it.
+  // A ready issue: the queue's start reads it from GitHub once the workspace has task_source.
   fake.issues[4] = githubIssue(REPO, 4);
   const env = await githubEnv('github-queued-switch');
   const repo = await githubCheckout(env, 'github-queued-switch-repo');
@@ -200,18 +206,13 @@ test('a ticket queued while its workspace read Task files, whose workspace then 
     assert.equal((await runCli(env, ['queue', 'force', 'app', 'EL-4'])).code, 0);
     await saveRegistry({ workspaces: { app: { read_checkout: repo, work_checkout: repo, task_source: SOURCE } } }, env.config);
     assert.equal((await runCli(env, ['queue', 'release'])).code, 0);
-    // The start errors are kept in queue.json.
-    let listed: Record<string, any> = {};
-    await until('the queue to try EL-4', async () => {
-      listed = JSON.parse(await readFile(join(env.state, 'queue.json'), 'utf8'));
-      return listed.entries.length === 0 && listed.errors.length > 0;
-    });
-    assert.deepEqual(listed.errors.map((error: Record<string, unknown>) => [error.workspace, error.ticket, error.code]), [['app', 'EL-4', 'github_queue_off']]);
-    assert.equal(await jobs.read('app', 'EL-4'), undefined);
-    assert.equal(await exists(jobs.dir('app', 'EL-4')), false);
-    // A start by hand of the same ticket still works.
-    assert.equal((await call(served, 'start', { workspace: 'app', ticket: 'EL-4' })).state, 'working');
-    assert.ok(await readJobSource(jobs.dir('app', 'EL-4')));
+    await until('the queue to start EL-4', async () => (await jobs.read('app', 'EL-4')) !== undefined);
+    await waitFor(served, 'EL-4', 'awaiting_review', 1);
+    const job = (await jobs.read('app', 'EL-4'))!;
+    assert.equal((await readJobSource(jobs.dir('app', 'EL-4')))?.issue, 4);
+    const claims = await new ClaimStore(env.state).read();
+    assert.deepEqual(claims.map((claim) => [claim.workspace, claim.ticket, claim.issue, claim.state, claim.attempt, claim.job_created_at]), [['app', 'EL-4', 4, 'active', 1, job.created_at]]);
+    assert.deepEqual(JSON.parse(await readFile(join(env.state, 'queue.json'), 'utf8')).errors, []);
   } finally {
     await stop(served);
   }

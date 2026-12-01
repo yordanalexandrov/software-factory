@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { rm } from 'node:fs/promises';
 import { test } from 'node:test';
-import { checkArgs, cliCommand, type Command, COMMAND_LIST, COMMANDS, socketName, UsageError, usageLine, usageMessage } from '../src/commands.js';
+import { answerLines, checkArgs, cliCommand, type Command, COMMAND_LIST, COMMANDS, socketName, UsageError, usageLine, usageMessage } from '../src/commands.js';
 import { FactoryError } from '../src/errors.js';
 import { callSocket } from '../src/ipc.js';
 import { now } from '../src/jobs.js';
@@ -17,6 +17,22 @@ import { newEnv, runCli, serve, stop } from './support/harness.js';
 const E2E = { timeout: 120_000 };
 
 const CLI_COMMANDS = COMMAND_LIST.filter((command) => command.description !== undefined);
+
+test('sf queue list prints a row\'s source_reason and workspace_limit after its waits', () => {
+  const row = { position: 1, queued_at: '2026-11-20T10:00:00.000Z', force: false, plan_reason: null, retry: null };
+  const view = {
+    max_running: 3, running: 1, held: false, hold_reason: null, on_limit: 'resume-then-queue', limit_hold: null, errors: [], next: null,
+    entries: [
+      { ...row, workspace: 'gh', ticket: 'EL-3', waits_for: [{ workspace: 'gh', ticket: 'EL-2', state: 'planned' }], source_reason: 'waits for acme/lib#9', workspace_limit: null },
+      { ...row, position: 2, workspace: 'app', ticket: 'T-1', waits_for: [], source_reason: null, workspace_limit: 1 },
+      { ...row, position: 3, workspace: 'app', ticket: 'T-2', waits_for: [] },
+    ],
+  };
+  const lines = answerLines(COMMANDS.queueList, view, {}).lines;
+  assert.ok(lines.includes('  1. gh/EL-3  waits for gh/EL-2 (planned)  waits for acme/lib#9'), lines.join('\n'));
+  assert.ok(lines.includes('  2. app/T-1  waits: app runs its limit of 1'), lines.join('\n'));
+  assert.ok(lines.includes('  3. app/T-2'), lines.join('\n'));
+});
 
 // Arguments the check accepts: a name for <workspace> and <ticket>, 1 for <N>, the first of a|b,
 // a word for any other required one, none for an optional one.

@@ -7,6 +7,7 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
+import { ClaimStore } from '../src/claims.js';
 import { FactoryError } from '../src/errors.js';
 import { forgeSettings } from '../src/forge.js';
 import { contentFingerprint, GithubIssueSource, githubIssueSource } from '../src/github-source.js';
@@ -344,15 +345,68 @@ test('readJobTask and appendFix refuse', async () => {
   assert.equal(fake.requests.length, 0);
 });
 
-// A source with a state directory of its own, and the job directory of EL-5 in it.
+// A source with a state directory of its own, and the job directory of EL-5 in it with the job's
+// record, as Start writes it before beginJob.
 let states = 0;
-async function jobSource(): Promise<{ reader: GithubIssueSource; dir: string }> {
+const JOB_CREATED_AT = '2026-11-20T10:00:00.000Z';
+async function jobSource(): Promise<{ reader: GithubIssueSource; dir: string; state: string }> {
   states += 1;
   const state = join(temp, `job-state-${states}`);
   const reader = githubIssueSource(await workspace(), { forge: settings(), stateDir: state });
-  const dir = new JobStore(state).dir('app', 'EL-5');
-  return { reader, dir };
+  const jobs = new JobStore(state);
+  const dir = jobs.dir('app', 'EL-5');
+  await jobs.write({
+    workspace: 'app', ticket: 'EL-5', branch: 'EL-5-branch', base: 'main', continues: null, builds_on: null, builds_on_commit: null, base_commit: null, state: 'working', worktree: null,
+    prepared_commit: null, iteration: 0, fixes: 0, gate_fixes: 0, gate_tokens: 0, session_id: null, mr: null, target_commit: null, mr_attempts: 0, mr_conflict_turn: false,
+    created_at: JOB_CREATED_AT, updated_at: JOB_CREATED_AT,
+  });
+  return { reader, dir, state };
 }
+
+test('beginJob writes source.json, then an active claim with the job\'s created_at; with an invalid claims.json it fails', async () => {
+  reset();
+  fake.issues[5] = githubIssue(REPO, 5);
+  const { reader, dir, state } = await jobSource();
+  const text = await reader.read('EL-5');
+  await reader.beginJob('EL-5', text);
+  assert.ok(await readJobSource(dir));
+  const claims = await new ClaimStore(state).read();
+  assert.deepEqual(claims.map((claim) => [claim.workspace, claim.ticket, claim.issue, claim.fingerprint, claim.attempt, claim.state, claim.job_created_at]), [
+    ['app', 'EL-5', 5, parseFrontMatter(text)!.get('fingerprint'), 1, 'active', JOB_CREATED_AT],
+  ]);
+  await reader.beginJob('EL-5', text);
+  assert.equal((await new ClaimStore(state).read())[0]?.attempt, 2);
+
+  const other = await jobSource();
+  await writeFile(join(other.state, 'claims.json'), '{ not json');
+  assert.equal((await refusal(other.reader.beginJob('EL-5', text))).code, 'claims_invalid');
+});
+
+test('fresh reads issueTask and blockers past the cache and keeps the new answer in it', async () => {
+  reset();
+  fake.issues[7] = githubIssue(REPO, 7);
+  fake.blockerPages[7] = [[githubIssue(REPO, 2)]];
+  let clock = 1_000_000;
+  const reader = await source(() => clock);
+  assert.equal((await reader.issueTask('EL-7')).title, 'Issue 7');
+  assert.deepEqual((await reader.blockers('EL-7')).map((blocker) => blocker.number), [2]);
+  fake.issues[7] = githubIssue(REPO, 7, { title: 'Renamed' });
+  fake.blockerPages[7] = [[githubIssue(REPO, 2), githubIssue(REPO, 3)]];
+  clock += 1_000;
+  // Within the cache: the old answers, no request.
+  const requests = fake.requests.length;
+  assert.equal((await reader.issueTask('EL-7')).title, 'Issue 7');
+  assert.deepEqual((await reader.blockers('EL-7')).map((blocker) => blocker.number), [2]);
+  assert.equal(fake.requests.length, requests);
+  // Fresh: new answers, kept for the next cached read.
+  assert.equal((await reader.issueTask('EL-7', { fresh: true })).title, 'Renamed');
+  assert.deepEqual((await reader.blockers('EL-7', { fresh: true })).map((blocker) => blocker.number), [2, 3]);
+  const after = fake.requests.length;
+  assert.ok(after > requests);
+  assert.equal((await reader.issueTask('EL-7')).title, 'Renamed');
+  assert.deepEqual((await reader.blockers('EL-7')).map((blocker) => blocker.number), [2, 3]);
+  assert.equal(fake.requests.length, after);
+});
 
 test('beginJob freezes the text read in the job\'s source.json; readJobTask and projectJobTask give it, refuse before it', async () => {
   reset();

@@ -224,6 +224,7 @@ export interface Checks {
   DigestSettings: Copy<DigestSettings, ServerWorkspaces['digest']>;
   WorkspacesPayload: Copy<WorkspacesPayload, ServerWorkspaces>;
   TicketsPayload: Copy<TicketsPayload, ServerTicketsPayload>;
+  DiscoveryEntry: Copy<DiscoveryEntry, ServerTickets['discovery'][number]>;
   TicketPage: Copy<TicketPage, ServerTicketPage>;
   CheckRound: Copy<CheckRound, DashboardReads.CheckRound>;
   TicketPlan: Copy<TicketPlan, ServerPlan>;

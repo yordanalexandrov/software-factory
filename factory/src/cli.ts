@@ -41,7 +41,7 @@ import { callSocket, listenSocket, socketPath } from './ipc.js';
 import { type Job, type JobState, JobStore } from './jobs.js';
 import { localTime } from './local-time.js';
 import { collectMetrics, metricsLines } from './metrics.js';
-import { QueueStore, RunQueue } from './queue.js';
+import { Discovery, QueueStore, RunQueue } from './queue.js';
 import { followJobs, lockPath, runJob } from './runner.js';
 import { applyNetDefaults } from './net-defaults.js';
 import { notifyConfig, notifyTaskCheck, sendNotification, stateNotifier, testNotification } from './notify.js';
@@ -237,7 +237,7 @@ async function serve(options: { tunnel?: 'off' } = {}): Promise<{ dashboard: URL
     updating: () => updateMarked(config.stateDir),
     // A ticket queued by itself (auto_queue) is recorded in its history.
     history,
-  });
+  }), discovery = new Discovery({ queue: runQueue, stateDir: config.stateDir, onChange: () => dashboard?.refreshSetup() }); // and a GitHub workspace's ready issues join it
   // A ready check, automatic or the dashboard's Check, puts its ticket in the queue in a workspace
   // with auto_queue (addByItself).
   const queueByItself = (workspace: string, ticket: string, record: CheckRecord): void => {
@@ -343,7 +343,7 @@ async function serve(options: { tunnel?: 'off' } = {}): Promise<{ dashboard: URL
       // The dashboard's actions (DashboardActions: start, approve, abort, say, retryReview,
       // acceptGate and archiveFinished) run on the same Execution as the socket commands.
       dashboard = await startDashboard(dashboardPort, config.stateDir, jobs, execution, setup, {
-        gate: config.gate.on, checks, queue: runQueue, onWorkspacesChanged: () => void autoChecks?.rereadWorkspaces(), digests, remoteOrigins, remoteLogins, remotePort,
+        gate: config.gate.on, checks, queue: runQueue, onWorkspacesChanged: () => void Promise.all([autoChecks?.rereadWorkspaces(), discovery.wake()]), digests, remoteOrigins, remoteLogins, remotePort,
         planner: { start: (w, t, result) => startPlanner(w, t, sessionDeps, result), session: (w, t) => plannerSession(w, t, sessionDeps), stop: (w, t) => stopPlanner(w, t, sessionDeps) },
         issues: { import: (w, t) => importIssue(w, t, { configDir: configDir(), claudePath: config.claudePath, model: config.reviewModel }) },
         ...(healthMonitor !== undefined ? { health: healthMonitor } : {}),
@@ -386,7 +386,7 @@ async function serve(options: { tunnel?: 'off' } = {}): Promise<{ dashboard: URL
   scheduling = true;
   void runQueue.schedule();
   await autoChecks?.start();
-  digestSchedule.start();
+  [digestSchedule, discovery].forEach((timed) => timed.start());
   // The updating marker while sf serve runs: its poll; the catch-up once the marker is gone
   // (what the gates held back), the resume of the jobs of an update that finished or died.
   const catchUp = async (): Promise<void> => {
@@ -436,7 +436,7 @@ async function serve(options: { tunnel?: 'off' } = {}): Promise<{ dashboard: URL
     markerWatch.close();
     runQueue.close();
     autoChecks?.close();
-    digestSchedule.close();
+    [digestSchedule, discovery].forEach((timed) => timed.close());
     explainer.close();
     upkept.close();
     keepAwake?.stop();

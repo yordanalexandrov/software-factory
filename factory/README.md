@@ -4431,7 +4431,11 @@ checks down · checked 12 s ago" (the time since the page last received the chec
 checks (`down` and `recovering`) first, each with label, detail and "since 10:43" (the date too
 before today), then the passing ones one line each (dot, label, detail), read again from `GET
 api/health` (the last result as JSON); with the run queue the popover also holds the run limit and
-the reset rule (section The board). A second click, Escape or a click outside closes it. The live
+the reset rule (section The board), and under the queue's status one line per GitHub workspace's
+last discovery round (section GitHub issues, Discovery): "<workspace>: <n> ready issues, looked at
+HH:MM", or "<workspace>: discovery failed (<message>), next try HH:MM"; and, when some were
+ignored, "<workspace>: issues #3, #9 are labelled ready but their author has no write access",
+each number linking to its issue. A second click, Escape or a click outside closes it. The live
 stream sends a `health` event with the list as its first event on connect and again whenever a
 status changes. When the stream itself is lost for more than 30 s (or the page's first read fails),
 the pill turns red with "sf serve does not answer", until the stream answers again.
@@ -4664,6 +4668,46 @@ last started a queued ticket, written with the entry's removal before each start
   api/queue/force`) or `sf queue force <ws> <ticket>` sets `force: true` on the entry: it survives a
   restart, holds for any version of the Task file and ends when the entry leaves the queue;
   `not_queued` when the ticket is not queued. Start by hand is never held by it.
+- **A workspace's own limit**: a workspace with `max_running` (section Workspace registry) runs at
+  most that many of its own jobs from the queue: while as many of its jobs are running (whoever
+  started them), the pass passes over its entries and the entries after them may start, a ticket of
+  another workspace included. Its rows say "waits: <workspace> runs its limit of <n>" (the view's
+  `workspace_limit`; `next` skips them). A start by hand is never refused by it, and its job counts.
+  Without the key nothing changes.
+- **GitHub tickets** (section GitHub issues): an entry of a workspace with `task_source` takes its
+  base from its issue's Task (no `lands_after`, no `builds_on`). An issue that is not ready (closed,
+  not labelled, author without write access) or not found leaves the queue as a ticket whose Task
+  file is gone does; any other failed read (the network, a rate limit) keeps the entry, waiting with
+  the reason. The entry starts only once every issue that blocks it (GitHub's issue dependencies)
+  is **done**: closed as completed and, when it is in the same repository and the factory has a job
+  of its ticket (merged, pushed or running), that job merged; open, or closed as not planned, is not
+  done; a blocker closed as completed whose factory jobs cannot all be read (an unreadable job
+  record, also beside an older merged one) is not known done, and the entry waits. The view and the pass's choice read the blockers
+  kept 10 seconds; the last look before the start, under the ticket's lock, resolves the workspace
+  again (an entry the pass saw as a file ticket gets the GitHub checks when its workspace has
+  `task_source` now) and reads the issue, its blockers and its claim fresh; any failure there, a
+  workspace that cannot be resolved included (forced or not), keeps the entry in place, waiting. A
+  Task-file ticket whose workspace cannot be resolved goes on to its start, which fails and records
+  the queue's error, as always. The start is bound to the check sha256 its plan was found ready at
+  (not when forced): a Task that changed since is refused with `task_changed` and the entry stays in
+  place, to be checked again. The queue's start also refuses, under the start's lock, a ticket whose
+  workspace's own limit filled meanwhile (`workspace_limit`, the entry stays). Before the choice the claims settle, and an entry its claim
+  holds stays in place. Its row lists the same-repository blockers not done in `waits_for` (state
+  `planned` when the factory never had a job of it), and the first of these in `source_reason`:
+  "blockers could not be read: <message>", "#<n> was closed as not planned; reopen it, close it as
+  completed or remove the dependency", "waits for <owner>/<repo>#<n>", "claimed: <state> (attempt
+  <k>); add it again to retry" (also "the issue could not be read: <message>" and "claims could not
+  be read: <message>"); `next` skips such an entry. **Retry**: `sf queue add` (or the board's Add to
+  queue) of a GitHub ticket settles and releases its ended claim first; when the ticket is queued
+  already it answers its place and the entry stays where it is. **Remove** of a GitHub ticket reads
+  the issue fresh and records the removal at that text; when the issue or its workspace cannot be
+  read (a workspace no longer registered aside) it is refused and the entry stays. A Task-file
+  ticket is always removable. **The check waits for the blockers**:
+  adding a GitHub ticket asks for no Task check; the pass asks for it (`onUnchecked`) once its
+  blockers are done and nothing else holds it. The check is bound to the Task text's sha256, which for
+  a GitHub ticket changes with the issue's title, body, the default branch or the `review_claude`
+  label, and nothing else. Discovery adds and drops the entries by itself (section GitHub issues,
+  Discovery); they are held, moved, forced and removed like any entry.
 - **Changes**: `sf queue add <ws> <ticket> [--at N]` (refused: `task_not_found`, `task_draft` for a
   skeleton, `job_exists` for a ticket with a live job, `already_queued`; N beyond the end is the
   end), `sf queue remove` and `sf queue move <ws> <ticket> <N>` (`not_queued` for a ticket not
@@ -4671,8 +4715,8 @@ last started a queued ticket, written with the entry's removal before each start
   `sf queue release` (the hold and its reason survive a restart; a job parked on a usage limit
   holds the queue whatever the hold by hand, SF-072), `sf queue on-limit <rule>` (section Usage
   limit), `sf queue force <ws> <ticket>`; `sf queue list` prints the limit, the running count, the
-  hold, the limit hold and the rule, the next ticket to start, the entries with what each waits for
-  and why its plan holds it (or "forced (Start anyway)") or when it is tried again ("start failed
+  hold, the limit hold and the rule, the next ticket to start, the entries with what each waits for,
+  then its `source_reason` and its workspace's limit while that holds it, and why its plan holds it (or "forced (Start anyway)") or when it is tried again ("start failed
   (fetch_failed); next try HH:MM"), and the starts that failed. They go to `sf serve` over its socket, as `sf start` does. The board
   posts the same changes (`api/queue/*`, section Dashboard) and the Context owner has `queue_list`
   and `queue_add` (below); neither removes nor moves.
@@ -4886,6 +4930,16 @@ click on the card (or on **Task**, or on the check's chip) opens the planned tic
 A queued card is dragged to its new place (a drop on another queued card puts it before that one)
 or moved one place with Alt+Up and Alt+Down while focused (the hint "⠿ drag · Alt+↑↓"); each posts
 `api/queue/move` and the board shows the queue as the server sends it back.
+
+Any card the queue holds for something other than its plan shows the **hold line** (`queue_hold`):
+a GitHub ticket's blockers, claim or failed read (section Run queue, GitHub tickets), or "waits:
+<workspace> runs its limit of <n>"; Start anyway never answers it. A **GitHub card**
+(`web/board-github.ts`), one per ready issue of discovery and per queued GitHub ticket without a
+live job, looks like a file card with the issue's title (as text), but has **Issue #<n>**, a link
+to the issue on github.com in a new tab, in place of Task, and no ⋯ menu (Check, Archive and Delete
+apply to Task files); Start, Add to queue (the Retry after a claim), Remove from queue, its place,
+the drag and Alt+Up/Down stay. A link is made only of a URL that starts with
+`https://github.com/`.
 
 **Dependencies** (SF-084). A Task file's `lands_after: [<ticket>, <workspace>/<ticket>]` names
 the tickets it waits for. While one of them is not merged, the Queue card has a line **Waits for**
@@ -5480,7 +5534,7 @@ POST (anything else `405` with `Allow: GET, POST`):
 | `vision/<workspace>` | the workspace's vision page (section Vision), `page.html` as `sf vision` stored it, `text/html; charset=utf-8` under its own `content-security-policy` (`VISION_PAGE_CSP`: a sandbox with scripts only, an opaque origin that loads nothing), with `cache-control: no-store`, `nosniff`, `no-referrer` and `x-frame-options: DENY` kept; a name without a page, any query or a longer path is an empty 404; another method `405`; written only by `sf vision` |
 | `prototypes/<ws>/<ticket>/<name>` | the factory's page for one of the ticket's prototypes (section MCP endpoint, The planning copy): its title and the file in a sandboxed frame that fills the screen, under `PROTOTYPE_PAGE_CSP` (no script, one frame from the dashboard's origin); an empty 404 for a name that is not a workspace's, a ticket's or a prototype's (`[a-z0-9][a-z0-9-]*.html`, at most 64 characters), a missing file, a link anywhere on the way, a file over 4 MiB, any query, and without the dashboard's prototypes folder (`startDashboard`'s `prototypes` option) |
 | `prototype-frames/<ws>/<ticket>/<name>` | the prototype's file, `text/html`, under `PROTOTYPE_FRAME_CSP` (a sandbox with scripts only: an opaque origin that reaches neither the dashboard's cookie, storage nor API, loads nothing and runs only in a frame of the dashboard's origin); only for a frame's request (`Sec-Fetch-Dest: iframe`) with no query, else an empty 404; the page above asks for it at the root, through the cookie, so its address never holds the token |
-| `api/tickets` | `{tickets: [{workspace, ticket, title, base, draft, request, job, lands_after, attachments, conversation: {message, url}, queue_position, queue_error, queue_reason, queue_force, queue_retry}], archived: [{workspace, ticket, title}], job_lands_after: [{workspace, ticket, lands_after}], chains: [{workspace, ticket, count, parts: [{ticket, n, base, state}]}], queue: {max_running, running, held, hold_reason, next, on_limit, limit_hold}}`: the Task files without a live job; `queue_position` its 1-based place in the run queue or `null`, `queue_error` the queue's failed start `{code, message}` or `null`, `queue_reason` why its plan holds it in the queue ("plan not ready: N blocker, M major", "plan check failed", "plan being checked", "plan not checked") or `null`, `queue_force` whether Start anyway was given (SF-086), `queue_retry` the next try of a queued start that could not fetch `{code: "fetch_failed", at, retries}` or `null` (SF-236), `queue` the run queue (`next`: `{workspace, ticket}` of the first entry that waits for nothing and whose plan does not hold it, or `null`; `on_limit` the rule at a usage limit's reset and `limit_hold` `{parked, resets_at}` while a job is parked, else `null`, SF-072; the whole `queue` is `null` without a run queue) (SF-071, section Run queue); `lands_after` the tickets its Task file waits for, `[{workspace, ticket, state}]` with `state` `merged`, `pushed`, `running`, `planned` or `missing` (SF-084, section Dashboard), and `job_lands_after` the same for the Task files with a live job; `chains`: each chain of parts with an active Task file among its parts or as its main ticket: `ticket` the `part_of`, `count` the largest M of `slice`, each part's `state` `merged`, `submitted` (pushed), `ready` (waits for you with its change on its base), `on_part` (waits for you, still on the part it builds on), `stopped`, `working` or `planned` (`src/chains.ts`); `attachments` its images `[{name, bytes, type}]` (SF-064, section Ticket images); `draft` is true for a skeleton; `request` the user's words of New ticket or `null`; `job` is the last job's state or `null`; `url` is `https://chatgpt.com/?q=<message URL-encoded>`, or `null` when too long |
+| `api/tickets` | `{tickets: [{workspace, ticket, title, base, draft, request, job, lands_after, attachments, conversation: {message, url}, queue_position, queue_error, queue_reason, queue_force, queue_retry, queue_hold, source?}], archived: [{workspace, ticket, title}], job_lands_after: [{workspace, ticket, lands_after}], chains: [{workspace, ticket, count, parts: [{ticket, n, base, state}]}], queue: {max_running, running, held, hold_reason, next, on_limit, limit_hold}, discovery: [{workspace, last_at, ok_at, error, next_at, ready, ignored: [{number, url}]}]}`: the Task files without a live job, then the GitHub tickets of discovery and the queue without a live job or a Task file (with `source: {kind: "github-issues", number, url}`, `url` `null` when unknown; section GitHub issues); `queue_hold` what else holds a queued ticket (a GitHub ticket's `source_reason`, else "waits: <workspace> runs its limit of <n>") or `null`; `discovery` each GitHub workspace's last discovery round (`ready` the count of its ready issues; no author login), `[]` without `discovery.json`; `queue_position` its 1-based place in the run queue or `null`, `queue_error` the queue's failed start `{code, message}` or `null`, `queue_reason` why its plan holds it in the queue ("plan not ready: N blocker, M major", "plan check failed", "plan being checked", "plan not checked") or `null`, `queue_force` whether Start anyway was given (SF-086), `queue_retry` the next try of a queued start that could not fetch `{code: "fetch_failed", at, retries}` or `null` (SF-236), `queue` the run queue (`next`: `{workspace, ticket}` of the first entry that waits for nothing and whose plan does not hold it, or `null`; `on_limit` the rule at a usage limit's reset and `limit_hold` `{parked, resets_at}` while a job is parked, else `null`, SF-072; the whole `queue` is `null` without a run queue) (SF-071, section Run queue); `lands_after` the tickets its Task file waits for, `[{workspace, ticket, state}]` with `state` `merged`, `pushed`, `running`, `planned` or `missing` (SF-084, section Dashboard), and `job_lands_after` the same for the Task files with a live job; `chains`: each chain of parts with an active Task file among its parts or as its main ticket: `ticket` the `part_of`, `count` the largest M of `slice`, each part's `state` `merged`, `submitted` (pushed), `ready` (waits for you with its change on its base), `on_part` (waits for you, still on the part it builds on), `stopped`, `working` or `planned` (`src/chains.ts`); `attachments` its images `[{name, bytes, type}]` (SF-064, section Ticket images); `draft` is true for a skeleton; `request` the user's words of New ticket or `null`; `job` is the last job's state or `null`; `url` is `https://chatgpt.com/?q=<message URL-encoded>`, or `null` when too long |
 | `api/jobs/<ws>/<ticket>/iterations/<n>/report` | the Report, `text/markdown` |
 | `api/jobs/<ws>/<ticket>/iterations/<n>/patch` | the Patch, `text/x-diff` |
 | `api/jobs/<ws>/<ticket>/mr` | the MR text, `text/markdown`; 404 until there is one |
@@ -6987,14 +7041,48 @@ issue task source (`src/github-source.ts`): it reads the Task of an issue of the
 requests only. The workspace's tickets are its issues: `sf start`, the board's Start and the Task
 check read the issue's Task through the source, and its jobs work from their frozen Task (below).
 
-**Started by hand only.** A GitHub ticket starts only by a person's `sf start <workspace>
-<ticket>` or the board's Start. The run queue refuses it with `github_queue_off` ("The run queue
-does not take GitHub issue tickets yet; start the ticket by hand."): `sf queue add`, the board's
-queue action, the planner's `queue_add` and `auto_queue` alike. The queue's own start refuses it
-too, before any read of the issue: an entry queued while its workspace still read Task files, whose
-workspace got `task_source` since, leaves the queue with that error and no job. Start of an issue that is not
-ready refuses with the source's code (`issue_closed`, `issue_not_labelled`, `issue_not_trusted`)
-and leaves no job.
+**Started by hand and by the run queue.** A GitHub ticket starts by a person's `sf start
+<workspace> <ticket>` or the board's Start, and by the run queue, which discovery (below) fills
+with the workspace's ready issues; `sf queue add`, the board's Add to queue and the planner's
+`queue_add` queue one by hand. The queue starts it only once every issue that blocks it is done,
+its Task check is ready for its current content and no claim holds it (section Run queue, GitHub
+tickets). Start of an issue that is not ready refuses with the source's code (`issue_closed`,
+`issue_not_labelled`, `issue_not_trusted`) and leaves no job.
+
+**Claims.** `<state>/claims.json` (`src/claims.ts`) remembers, across restarts, which issue the
+factory started at which content and how that attempt ended, so the factory never starts an issue
+twice by itself: `{version: 1, claims: [{workspace, ticket, issue, fingerprint, attempt, state,
+job_created_at, updated_at}]}`, one claim per workspace and ticket. Every start (the queue's and a
+person's alike) writes the attempt as `active` right after `source.json`, with the job's
+`created_at` (attempt 1, then the replaced claim's + 1); a failure there fails the start. Before the
+queue or discovery looks at a ticket, the active claims settle from their job: the live job with
+the same `created_at`, else the newest archived job of the ticket with it, decides (`pushed` gives
+`finished`, `aborted` and `failed` themselves, any other state stays `active`); with no such job
+(reset away) the claim becomes `aborted`. An `active` claim always holds the factory's own start;
+`finished`, `aborted` and `failed` hold it while the issue's fingerprint is the claim's (an edit of
+the title or body lets it start again); `released` never holds. A person's Add to queue of the
+ticket is the Retry: it releases an ended claim (an active one stays). A start by hand never asks
+the claims (`job_exists` already refuses a second live job). A claims file that cannot be read or is
+invalid (two claims of one ticket included) is `claims_invalid`: no GitHub start, queue decision or
+discovery round goes on without it. The queue's own start that could not fetch its base leaves no
+job, and the claim of that attempt, of no job at all, is released (also when a settle made it
+`aborted` in between), so the entry's next try starts it.
+
+**Discovery.** `sf serve` reads each GitHub workspace's ready issues (`src/discovery.ts`): once at
+its start, on every change of the registry through the dashboard, and every 2 minutes, one round at
+a time. Each ready issue, oldest first, that no claim holds joins the run queue at the end (as `sf
+queue add` puts it, but without releasing a claim or asking for a Task check), unless it is queued
+already, has a live job, or a person took it out of the queue since its Task text last changed (the
+removal stands until the issue's title or body changes). Then the workspace's queued GitHub tickets
+(by their key form) that are no longer ready leave the queue without a recorded removal; a Task-file
+ticket and a running job are never touched. A failed round puts the workspace's next one at 2, 4,
+8, ... minutes, at most 30, or at a rate limit's retry time when that is later; a good round resets
+it; one workspace's failure never stops another's. Without a GitHub workspace discovery makes no
+request, arms no timer and writes nothing. After each workspace's round `<state>/discovery.json`
+holds `{version: 1, workspaces: {<name>: {last_at, ok_at, error, next_at, tickets: [{ticket,
+number, title, url, created_at}], ignored: [{number, author, url}]}}}` (the titles redacted as the
+Task's); the board shows it (section Dashboard: the Queue's GitHub cards and the factory pill's
+popover). `auto_queue` is not needed for a GitHub workspace: discovery is its queueing.
 
 **The frozen Task.** Start reads the ready issue's Task once (the text the Task check approved)
 and, once the job's record exists, keeps it in the job directory as `source.json`
@@ -7118,7 +7206,10 @@ Edit the file to set it (`sf workspace add` and the dashboard's form do not show
 it); it is read at each preparation. The optional `auto_queue` (SF-234: `true` or `false`, absent is
 `false`, any other value makes the file invalid) puts a ticket whose plan is ready into the run
 queue by itself (section Run queue, Queued by itself); edit the file to set it (the Edit keeps it);
-it is read each time a check ends. The optional `last_review_skill` (SF-309: an absolute path; a
+it is read each time a check ends. The optional `max_running` (a whole number 1 to 20; `0`, `21`,
+`1.5`, `"1"` or any other value makes the file invalid) caps how many of the workspace's own jobs
+the run queue runs at once (section Run queue, A workspace's own limit); without it the workspace
+has no limit of its own; edit the file to set it (the Edit keeps it); it is read at each pass. The optional `last_review_skill` (SF-309: an absolute path; a
 value that is not one makes the file invalid, and the registry checks only that) names the folder
 of the review skill the last review follows after every clean round (section Jobs, The last
 review); without it no last review runs. A folder without a regular `SKILL.md`, or one too large

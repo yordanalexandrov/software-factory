@@ -865,12 +865,13 @@ function checkNote(row: TicketRow): string {
 // last job's mark opens that failed or aborted job. The first line: with the run queue a
 // queued card's position, then the key, the workspace chip and the plan-check chip (which opens the
 // planned ticket with the check's findings; under the title when the line has no room). Then the
-// dependency lines, the queue's failed start, why the queue does not start it for its plan
+// dependency lines, the queue's failed start, its hold line (board-github.js), why the queue does not start it for its plan
 // (plan not ready, plan check failed, plan being checked, plan not checked; with Start
 // anyway, which forces the entry), and the actions: Start (secondary in the
 // Queue, confirmed; its title names what it waits for) or "waiting for the plan" for a skeleton,
-// with the run queue Add to queue / Remove from queue (not on a skeleton), Task, the ⋯ menu with
-// Check, Archive and Delete…, and on a queued card the hint of its drag and Alt+Up / Alt+Down.
+// with the run queue Add to queue / Remove from queue (not on a skeleton), Task and the ⋯ menu with
+// Check, Archive and Delete… (a GitHub ticket: its issue's link, board-github.js), and on a queued
+// card the hint of its drag and Alt+Up / Alt+Down.
 function queueCard(row: TicketRow): HTMLLIElement {
   const key = keyOf(row);
   const item = boardCard(key, row.workspace);
@@ -920,6 +921,7 @@ function queueCard(row: TicketRow): HTMLLIElement {
     line.title = `The queue tries again by itself (failure ${retry.retries}); Remove from queue stops it`;
     item.append(line);
   }
+  item.append(...holdLines(row));
   const planHeld = queued && row.queue_force !== true && typeof row.queue_reason === 'string' && row.queue_reason !== '';
   if (planHeld) {
     // planHeld: a string.
@@ -951,9 +953,7 @@ function queueCard(row: TicketRow): HTMLLIElement {
       }
     }
   }
-  const task = button('btn small', 'Task', { ticket: key });
-  task.setAttribute('title', 'The Task file and its check');
-  act.append(task, ...cardMenu(row, busy));
+  act.append(...ticketActions(row, key, busy));
   if (queued) {
     const hint = el('span', 'muted qhint', '⠿ drag · Alt+↑↓');
     hint.title = 'Drag, or Alt+Up / Alt+Down';

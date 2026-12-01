@@ -24,6 +24,9 @@
 // without end: removing the entry stops it), and the reset timer also wakes at the earliest
 // retry_at. One notification at the first failure. Every other start error fails as before.
 // With auto_queue, a ticket whose plan is ready joins by itself (addByItself, src/queue-by-itself.ts).
+// A workspace's own max_running (src/queue-workspace.ts) passes over its entries while it runs that
+// many jobs. A GitHub ticket (src/queue-github.ts) also waits for its blockers, its claim and a good
+// read of its issue; discovery (src/discovery.ts) adds and drops them (addDiscovered, dropDiscovered).
 import { dirname } from 'node:path';
 import { buildsOnCommit } from './builds-on.js';
 import { taskStartBranch } from './continues.js';
@@ -35,17 +38,21 @@ import { type ByItself, lookByItself, RemovedStore, sameTicket } from './queue-b
 import { type PlanCheck, PLAN_NOT_CHECKED, planHold } from './queue-plan.js';
 import { fetchRetryNotification, RETRY_CODE, retryDelayMs, retryPending } from './queue-retry.js';
 import { MAX_RUNNING, MIN_RUNNING, ON_LIMIT_RULES, type OnLimitRule, type QueueEntry, type QueueError, type QueueFile, type QueueStore } from './queue-store.js';
-import { resolveWorkspace, type Workspace, WORKSPACE_NAME_DESCRIPTION, WORKSPACE_NAME_PATTERN, workspaceNotifyMode } from './registry.js';
+import { checkPosition, checkRef, type Discovered, dropNotReady, insert, joinDiscovered, queuedIndex } from './queue-discovered.js';
+import { type GithubEntry, QueueGithub } from './queue-github.js';
+import { fullWorkspaces } from './queue-workspace.js';
+import { resolveWorkspace, type Workspace, workspaceNotifyMode } from './registry.js';
 import type { DependencyRow, Setup } from './setup.js';
-import { taskSha256 } from './task-check.js';
-import { isDraft, landsAfter, parseFrontMatter, TASK_DIR, taskBuildsOn, TICKET_DESCRIPTION, TICKET_PATTERN, type TicketRef } from './task-file.js';
-import { refuseQueuedGithub, taskSourceFor } from './task-source.js';
+import { isDraft, landsAfter, parseFrontMatter, TASK_DIR, taskBuildsOn, type TicketRef } from './task-file.js';
+import { taskSourceFor } from './task-source.js';
 import type { TicketHistory } from './ticket-history.js';
 
 // queue.json's format and store live in src/queue-store.ts, the plan check of an entry in
 // src/queue-plan.ts; re-exported for the queue's users.
 export { DEFAULT_ON_LIMIT, MAX_RUNNING, MIN_RUNNING, ON_LIMIT_RULES, type OnLimitRule, QUEUE_FILE, type QueueEntry, type QueueError, type QueueFile, QueueStore } from './queue-store.js';
 export type { PlanCheck } from './queue-plan.js';
+// Discovery, which fills the queue with a GitHub workspace's ready issues, beside it for sf serve.
+export { Discovery } from './discovery.js';
 // How often a pass runs again while a queued ticket waits for a dependency and a slot is free, to
 // see merges done on the Git host.
 export const DEPENDENCY_RECHECK_MS = 5 * 60_000;
@@ -80,6 +87,11 @@ export interface QueueRow {
   force: boolean;
   plan_reason: string | null;
   retry: { code: typeof RETRY_CODE; at: string; retries: number } | null;
+  // A GitHub ticket: what else holds it, one sentence (src/queue-github.ts SourceHold), or null;
+  // and the workspace's max_running while its running jobs hold the entry, else null. view always
+  // sets both; a row built elsewhere without them reads as null.
+  source_reason?: string | null;
+  workspace_limit?: number | null;
 }
 
 export interface QueueView {
@@ -104,8 +116,10 @@ export interface RunQueueOptions {
   // Called after a pass that changed the queue or started a job (sf serve: the dashboard's
   // refreshSetup); never throws.
   onChange?: () => void;
-  // The workspace of a ticket; resolveWorkspace by default.
+  // The workspace of a ticket; resolveWorkspace by default. configDir: the registry's directory, read
+  // to tell a GitHub ticket whose workspace cannot be resolved (src/queue-github.ts); configDir() by default.
   resolve?: (name: string) => Promise<Workspace>;
+  configDir?: string;
   // DEPENDENCY_RECHECK_MS by default (tests).
   recheckMs?: number;
   // The clock of the reset timer and of the next try of a start that could not fetch; Date.now by
@@ -136,14 +150,14 @@ export interface RunQueueOptions {
 
 type QueueExecution = Pick<Execution, 'start' | 'fetchBase' | 'limitReset'>;
 type QueueSetup = Pick<Setup, 'dependencyStates' | 'lastJobBase'>;
-type QueueJobs = Pick<JobStore, 'list' | 'read'>;
+type QueueJobs = Pick<JobStore, 'list' | 'read' | 'listAll'>;
 
 // What a pass knows of a queued ticket's Task file: the tickets it lands after, the one it builds
 // on (null without builds_on) and the branch its start fetches (continues, else base; '' when
 // unknown), or gone (no Task file, or its workspace is not registered any more: the entry is
 // dropped). A Task file that cannot be read otherwise waits for nothing: its start says why it
 // cannot start.
-type TaskInfo = { refs: TicketRef[]; buildsOn: TicketRef | null; base: string } | 'gone';
+type TaskInfo = { refs: TicketRef[]; buildsOn: TicketRef | null; base: string; github?: GithubEntry } | 'gone';
 
 // The scheduler and the changes of the queue (see the top of this file).
 export class RunQueue {
@@ -164,6 +178,8 @@ export class RunQueue {
   readonly #history: Pick<TicketHistory, 'append'> | undefined;
   // The user's removals, beside queue.json.
   readonly #removed: RemovedStore;
+  // The GitHub part: the sources, the blockers, the claims (src/queue-github.ts).
+  readonly #github: QueueGithub;
   // Every pass and every change, one at a time.
   #chain: Promise<unknown> = Promise.resolve();
   // A pass is queued on the chain and has not begun: a new event needs no second one.
@@ -193,6 +209,7 @@ export class RunQueue {
     this.#updating = options.updating ?? (() => false);
     this.#history = options.history;
     this.#removed = new RemovedStore(dirname(store.path));
+    this.#github = new QueueGithub({ stateDir: dirname(store.path), setup, jobs, clock: this.#clock, resolve: this.#resolve, configDir: options.configDir });
   }
 
   // Runs work after every pass and change asked for before it.
@@ -267,16 +284,37 @@ export class RunQueue {
   // no Task file (task_not_found), a skeleton (task_draft), a ticket with a live job (job_exists),
   // a ticket already queued (already_queued). Clears the ticket's last start error.
   // A removal of the ticket the user recorded before goes: adding it by hand takes the "not now" back.
+  // A GitHub ticket's ended claim is released (a person's Retry), and its check waits for its blockers.
   async add(workspace: string, ticket: string, at?: number): Promise<{ position: number }> {
     checkRef(workspace, ticket);
     const index = at === undefined ? undefined : checkPosition(at, 'at');
-    const result = await this.#change(async (queue) => {
-      await this.#admit(queue, workspace, ticket);
+    const { github, ...result } = await this.#change(async (queue) => {
+      // A GitHub ticket's Retry releases its ended claim, also while it is queued (kept in place).
+      const position = await this.#github.retry(queue.entries, await this.#resolve(workspace), ticket);
+      if (position !== undefined) {
+        return { position, github: true };
+      }
+      const { resolved } = await this.#admit(queue, workspace, ticket);
       await this.#removed.forget({ workspace, ticket });
-      return { position: insert(queue, { workspace, ticket }, index ?? queue.entries.length) };
+      return { position: insert(queue, { workspace, ticket }, index ?? queue.entries.length), github: resolved.taskSource !== undefined };
     });
-    this.#tell(this.#onAdded, workspace, ticket);
+    if (!github) {
+      this.#tell(this.#onAdded, workspace, ticket);
+    }
     return result;
+  }
+
+  // A ready issue discovery found joins at the end, or is left out with the reason (src/queue-discovered.ts).
+  addDiscovered(workspace: string, ticket: string): Promise<Discovered> {
+    checkRef(workspace, ticket);
+    const ref = { workspace, ticket };
+    return this.#change((queue) => joinDiscovered({ admit: async () => (await this.#admit(queue, workspace, ticket)).content, removed: this.#removed, append: () => insert(queue, ref, queue.entries.length) }, ref));
+  }
+
+  // The workspace's GitHub entries and start errors that are no longer ready leave, with no removal recorded.
+  async dropDiscovered(workspace: string, ready: readonly string[]): Promise<{ entries: string[]; errors: string[] }> {
+    const resolved = await this.#resolve(workspace);
+    return this.#change((queue) => dropNotReady(queue, resolved, ready));
   }
 
   // In a workspace with auto_queue, a ticket whose plan is ready joins the queue by itself:
@@ -309,16 +347,14 @@ export class RunQueue {
   }
 
   // The refusals add and addByItself share: a ticket already queued (already_queued), no Task file
-  // (task_not_found), a skeleton (task_draft), a ticket with a live job (job_exists), a ticket of a
-  // GitHub task source (github_queue_off: such a ticket starts by hand only). Returns the
-  // workspace and the Task file's text.
+  // (task_not_found), a skeleton (task_draft), a ticket with a live job (job_exists), an issue that is
+  // not ready (its source's code). Returns the workspace and the Task's text.
   async #admit(queue: QueueFile, workspace: string, ticket: string, resolved?: Workspace): Promise<{ resolved: Workspace; content: string }> {
     if (queue.entries.some((entry) => sameTicket(entry, { workspace, ticket }))) {
       throw new FactoryError('already_queued', `${workspace}/${ticket} is already in the queue.`);
     }
     const target = resolved ?? (await this.#resolve(workspace));
-    refuseQueuedGithub(target);
-    const content = await taskSourceFor(target).read(ticket);
+    const content = await this.#github.sourceFor(target).read(ticket);
     if (isDraft(content)) {
       throw new FactoryError('task_draft', `${TASK_DIR}/${ticket}.md is still the skeleton: the Context owner writes the Task with write_task first.`);
     }
@@ -357,14 +393,10 @@ export class RunQueue {
     checkRef(workspace, ticket);
     return this.#change((queue) => this.withTicket(workspace, ticket, async () => {
       queue.entries.splice(queuedIndex(queue, workspace, ticket), 1);
-      const content = await this.#resolve(workspace).then((resolved) => taskSourceFor(resolved).read(ticket)).catch((error: unknown) => {
-        if (!(error instanceof FactoryError)) {
-          console.error(error);
-        }
-        return undefined;
-      });
-      if (content !== undefined) {
-        await this.#removed.record({ workspace, ticket }, taskSha256(content));
+      // A GitHub ticket's issue read fresh; a failed read throws, and the entry stays (src/queue-github.ts).
+      const sha256 = await this.#github.removal(this.#resolve, workspace, ticket);
+      if (sha256 !== undefined) {
+        await this.#removed.record({ workspace, ticket }, sha256);
       }
       return { removed: true as const };
     }));
@@ -438,24 +470,33 @@ export class RunQueue {
     const limitHold = parked.length === 0 ? null : { parked: parked.length, resets_at: resets[0] ?? null };
     const entries: QueueRow[] = [];
     let next: TicketRef | null = null;
+    const full = await fullWorkspaces(this.#resolve, jobs);
     for (const [index, entry] of queue.entries.entries()) {
       const info = await this.#taskInfo(entry);
-      const waits = info === 'gone' ? [] : await this.#waits(info);
+      const source = await this.#github.hold(info);
+      const waits = info === 'gone' ? [] : [...(await this.#waits(info)), ...source.waits];
       const hold = info === 'gone' ? null : await planHold(this.#planCheck, entry);
-      if (next === null && info !== 'gone' && waits.length === 0 && hold === null && !retryPending(entry, this.#clock())) {
+      const limit = full.get(entry.workspace) ?? null;
+      if (next === null && info !== 'gone' && waits.length === 0 && hold === null && source.reason === null && limit === null && !retryPending(entry, this.#clock())) {
         next = { workspace: entry.workspace, ticket: entry.ticket };
       }
       const retry: QueueRow['retry'] = retryPending(entry, this.#clock()) ? { code: RETRY_CODE, at: entry.retry_at!, retries: entry.retries ?? 1 } : null;
-      entries.push({ workspace: entry.workspace, ticket: entry.ticket, position: index + 1, queued_at: entry.queued_at, waits_for: waits, force: entry.force === true, plan_reason: hold, retry });
+      entries.push({
+        workspace: entry.workspace, ticket: entry.ticket, position: index + 1, queued_at: entry.queued_at, waits_for: waits, force: entry.force === true, plan_reason: hold, retry,
+        source_reason: source.reason, workspace_limit: limit,
+      });
     }
     return { max_running: queue.max_running, running, held: queue.held, hold_reason: queue.hold_reason, on_limit: queue.on_limit, limit_hold: limitHold, entries, errors: queue.errors, next };
   }
 
+  // A queued ticket's TaskInfo; a GitHub ticket's from its issue (src/queue-github.ts info).
   #taskInfo(entry: TicketRef): Promise<TaskInfo> {
     return this.#resolve(entry.workspace)
-      .then((workspace) => taskSourceFor(workspace).read(entry.ticket))
-      .then((content): TaskInfo => {
-        const fields = parseFrontMatter(content)!;
+      .then(async (workspace): Promise<TaskInfo> => {
+        if (workspace.taskSource !== undefined) {
+          return this.#github.info(workspace, entry.ticket);
+        }
+        const fields = parseFrontMatter(await taskSourceFor(workspace).read(entry.ticket))!;
         const buildsOn = taskBuildsOn(fields);
         return { refs: landsAfter(fields, entry.workspace), buildsOn: buildsOn === null ? null : { workspace: entry.workspace, ticket: buildsOn }, base: taskStartBranch(fields) };
       })
@@ -480,9 +521,10 @@ export class RunQueue {
   }
 
   // Whether the tickets a queued ticket waits for are done: those it lands after merged, the one it
-  // builds on merged or with a prepared commit to build on (#merged fetches as it says).
+  // builds on merged or with a prepared commit to build on (#merged fetches as it says); a GitHub
+  // ticket's blockers done, and nothing else of its source holds it.
   async #dependenciesDone(info: Exclude<TaskInfo, 'gone'>, fetched: Map<string, boolean>): Promise<boolean> {
-    return (await this.#merged(info.refs, fetched)) && (info.buildsOn === null || (await this.#canBuildOn(info.buildsOn)) || (await this.#merged([info.buildsOn], fetched)));
+    return (await this.#github.done(info)) && (await this.#merged(info.refs, fetched)) && (info.buildsOn === null || (await this.#canBuildOn(info.buildsOn)) || (await this.#merged([info.buildsOn], fetched)));
   }
 
   // One pass: first the parked jobs whose usage limit reset (#resets) and the reset timer;
@@ -553,9 +595,11 @@ export class RunQueue {
     while (running < queue.max_running && !this.#closed) {
       let chosen: QueueEntry | undefined;
       waiting = false;
+      // A workspace that runs its own limit: its entries are passed over, the others may start.
+      const full = await fullWorkspaces(this.#resolve, await this.#jobs.list());
       for (const entry of queue.entries) {
         const info = infos.get(`${entry.workspace}/${entry.ticket}`);
-        if (info === undefined || info === 'gone' || heldNow.has(entry) || retryPending(entry, this.#clock()) || (await planHold(this.#planCheck, entry)) !== null) {
+        if (info === undefined || info === 'gone' || heldNow.has(entry) || full.has(entry.workspace) || retryPending(entry, this.#clock()) || (await planHold(this.#planCheck, entry)) !== null) {
           continue;
         }
         if (await this.#dependenciesDone(info, fetched)) {
@@ -576,7 +620,9 @@ export class RunQueue {
         if (this.#updating()) {
           return 'updating';
         }
-        if ((await planHold(this.#planCheck, entry)) !== null) {
+        // The plan, then a GitHub ticket's issue, blockers and claim read again, fresh: any doubt holds it.
+        const look = await this.#github.lastLook(entry, infos.get(`${entry.workspace}/${entry.ticket}`), this.#planCheck);
+        if (look === 'held') {
           return 'held';
         }
         const index = queue.entries.indexOf(entry);
@@ -587,13 +633,15 @@ export class RunQueue {
         await this.#store.write(queue);
         changed = true;
         try {
-          await this.#execution.start(entry.workspace, entry.ticket, { queued: true });
+          await this.#execution.start(entry.workspace, entry.ticket, { queued: true, ...look });
         } catch (error) {
-          if (error instanceof FactoryError && error.code === 'job_limit') {
-            // A start by hand took the slot: the entry goes back where it was; the next pass goes on.
+          const back = error instanceof FactoryError && ['job_limit', 'workspace_limit', 'task_changed'].includes(error.code);
+          if (back) {
+            // A start by hand took the slot (of every workspace, or of its own), or the GitHub Task
+            // changed since its plan was found ready: the entry goes back where it was.
             queue.entries.splice(index, 0, entry);
             await this.#store.write(queue);
-            return 'limit';
+            return error.code === 'job_limit' ? 'limit' : 'held';
           }
           if (error instanceof FactoryError && error.code === 'job_exists') {
             // Started by hand since the pass read the jobs: out of the queue without an error.
@@ -602,6 +650,7 @@ export class RunQueue {
           if (error instanceof FactoryError && error.code === RETRY_CODE) {
             // The base could not be fetched (the start left no job): the entry goes back where it
             // was, with its next try; the user is told at the first failure only.
+            await this.#github.undoStart(entry, queue.last_start ?? '');
             const retries = (entry.retries ?? 0) + 1;
             queue.entries.splice(index, 0, { ...entry, retry_at: new Date(this.#clock() + retryDelayMs(retries)).toISOString(), retries });
             await this.#store.write(queue);
@@ -765,40 +814,4 @@ export class RunQueue {
     }
     return (await this.#setup.dependencyStates(refs, { fresh: true })).every((row) => row.state === 'merged');
   }
-}
-
-// The names of a queue change: invalid_name, invalid_ticket.
-function checkRef(workspace: string, ticket: string): void {
-  if (!WORKSPACE_NAME_PATTERN.test(workspace)) {
-    throw new FactoryError('invalid_name', `workspace name must be ${WORKSPACE_NAME_DESCRIPTION}.`);
-  }
-  if (!TICKET_PATTERN.test(ticket)) {
-    throw new FactoryError('invalid_ticket', `ticket must be ${TICKET_DESCRIPTION}.`);
-  }
-}
-
-// A 1-based position, as a 0-based index; invalid_position otherwise.
-function checkPosition(value: number, name: string): number {
-  if (!Number.isInteger(value) || value < 1) {
-    throw new FactoryError('invalid_position', `${name} must be a whole number from 1.`);
-  }
-  return value - 1;
-}
-
-// Puts the ticket in the queue at index (0-based; beyond the end: the end) and clears its last start
-// error; returns its 1-based position.
-function insert(queue: QueueFile, ref: TicketRef, index: number): number {
-  const position = Math.min(index, queue.entries.length);
-  queue.entries.splice(position, 0, { workspace: ref.workspace, ticket: ref.ticket, queued_at: now() });
-  queue.errors = queue.errors.filter((error) => !sameTicket(error, ref));
-  return position + 1;
-}
-
-// The 0-based index of a queued ticket; not_queued otherwise.
-function queuedIndex(queue: QueueFile, workspace: string, ticket: string): number {
-  const index = queue.entries.findIndex((entry) => sameTicket(entry, { workspace, ticket }));
-  if (index < 0) {
-    throw new FactoryError('not_queued', `${workspace}/${ticket} is not in the queue.`);
-  }
-  return index;
 }

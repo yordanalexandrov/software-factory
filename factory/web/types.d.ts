@@ -441,6 +441,24 @@ interface TicketRow extends TicketEntry {
   queue_force: boolean;
   // src/queue.ts QueueRow.retry: the next try, while ahead, of a start that could not fetch.
   queue_retry: { code: 'fetch_failed'; at: string; retries: number } | null;
+  // What else holds a queued ticket: a GitHub ticket's blockers, claim or failed read, or its
+  // workspace's own limit (src/dashboard-payloads.ts ticketsPayload); null otherwise.
+  queue_hold?: string | null;
+  // A GitHub ticket's issue (no Task file); absent on a Task-file row.
+  source?: { kind: 'github-issues'; number: number; url: string | null };
+}
+
+// A GitHub workspace's last discovery round (the tickets payload's discovery): src/discovery.ts.
+interface DiscoveryEntry {
+  workspace: string;
+  last_at: string;
+  ok_at: string | null;
+  error: { code: string; message: string } | null;
+  next_at: string;
+  // The count of its ready issues.
+  ready: number;
+  // The ready-labelled issues whose author has no write access.
+  ignored: Array<{ number: number; url: string }>;
 }
 // A ticket in the run queue: its position, 1-based.
 type QueuedRow = TicketRow & { queue_position: number };
@@ -555,6 +573,7 @@ interface TicketsPayload {
   job_lands_after: JobDependencies[];
   chains: ChainRow[];
   queue: QueueView | null;
+  discovery?: DiscoveryEntry[];
   changed?: Array<{ workspace: string; ticket: string }>;
 }
 
