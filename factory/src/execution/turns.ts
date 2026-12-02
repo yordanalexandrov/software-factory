@@ -10,6 +10,7 @@ import { DEFAULT_TOOL_STALL_MIN } from '../config.js';
 import { FactoryError } from '../errors.js';
 import { runGit } from '../git.js';
 import { worktreeTree } from '../guard.js';
+import { watchIssue } from '../issue-watch.js';
 import { attachWorktree, checkBranchFree, isAncestor } from '../handoff.js';
 import { jobUserMessages } from '../job-stream.js';
 import { claudeReviews, type FileChange, type Handover, type Job, type JobState, now, type PauseStep, statesWith } from '../jobs.js';
@@ -337,6 +338,16 @@ export class TurnsPart {
         if (escalated.length > 0) {
           // from: working (#idle: preparing_mr went to mrIdle)
           await this.#store.transition(published, 'needs_human', 'publish', { code: 'escalated', message: escalationMessage(escalated) }, [notificationLine(changes)]);
+          return;
+        }
+        // A GitHub job's issue edited, closed or unlabelled during the turn stops it before the review.
+        const issue = await watchIssue(await this.#settings.resolve(workspaceName), this.#store.jobs, published).catch((error: unknown) => {
+          console.error(error);
+          return { code: 'publish_failed', message: `Iteration ${published.iteration} was published, but the job's issue records (source.json, issue-changes.json) could not be read or written; no review ran.` };
+        });
+        if (issue !== undefined) {
+          // from: working (#idle: preparing_mr went to mrIdle)
+          await this.#store.transition(published, 'needs_human', 'publish', issue, [notificationLine(changes)]);
           return;
         }
         // from: working (#idle: preparing_mr went to mrIdle)

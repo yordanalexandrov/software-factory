@@ -505,6 +505,8 @@ export type EventRecord = { ts: string; iteration: number } & (
   // dropped, or its error), and the user's choice on the offer (simplify or skip).
   | { type: 'simplify'; reviewer: string; suggestions: number; dropped: number; error?: string; ignored?: true }
   | { type: 'simplify_chosen'; choice: 'simplify' | 'skip'; suggestions: number }
+  // The user's choice on a job its GitHub issue stopped (src/issue-watch.ts), with the stop's code.
+  | { type: 'issue_choice'; choice: 'apply' | 'ignore'; code: string }
   // The last review of the iteration: its comments, or its error (timed_out: it reached its time
   // limit); ignored when the job had moved on before it ended.
   | { type: 'last_review'; comments: number; error?: string; timed_out?: true; ignored?: true }

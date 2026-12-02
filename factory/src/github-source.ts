@@ -56,7 +56,9 @@ export interface IssueTask {
   ready: boolean;
   // Why the issue is not ready, the first that applies of closed, not labelled, not trusted.
   reason?: IssueRefusal;
-  // The Task text; only when ready.
+  // The Task text; only when ready, or, read with withdrawnText, for a closed or unlabelled issue
+  // whose author has write access (src/issue-watch.ts: a running job's issue after you went on over
+  // its withdrawal).
   text?: string;
 }
 
@@ -134,10 +136,12 @@ export class GithubIssueSource implements TaskSource {
   }
 
   // The issue's record and, when it is ready, its Task text. fresh: read past the cache, which keeps
-  // the new answer.
-  async issueTask(ticket: string, options: { fresh?: boolean } = {}): Promise<IssueTask> {
+  // the new answer. withdrawnText: the Task text of a closed or unlabelled issue too, when its author
+  // has write access (kept apart from the other reads).
+  async issueTask(ticket: string, options: { fresh?: boolean; withdrawnText?: boolean } = {}): Promise<IssueTask> {
     const number = this.#number(ticket);
-    return this.#cached(`issue:${number}`, () => this.#readIssueTask(ticket, number), options.fresh === true);
+    const withdrawn = options.withdrawnText === true;
+    return this.#cached(`${withdrawn ? 'issue-withdrawn' : 'issue'}:${number}`, () => this.#readIssueTask(ticket, number, withdrawn), options.fresh === true);
   }
 
   async read(ticket: string, options: { archived?: boolean } = {}): Promise<string> {
@@ -298,7 +302,7 @@ export class GithubIssueSource implements TaskSource {
     return fresh.promise;
   }
 
-  async #readIssueTask(ticket: string, number: number): Promise<IssueTask> {
+  async #readIssueTask(ticket: string, number: number, withdrawnText: boolean): Promise<IssueTask> {
     const client = await this.#clientOf();
     const issue = await client.issue(number);
     const labels = issue.labels.map((label) => label.toLowerCase());
@@ -310,11 +314,13 @@ export class GithubIssueSource implements TaskSource {
       ticket, number, title: issue.title, author: issue.author, url: issue.url, createdAt: issue.createdAt, labels: issue.labels,
       fingerprint: contentFingerprint(issue.title, issue.body), ready: reason === undefined,
     };
-    if (reason !== undefined) {
-      return { ...task, reason };
-    }
     const review = labels.includes(this.#settings.labels.reviewClaude.toLowerCase());
-    return { ...task, text: this.#taskText(ticket, issue, await client.defaultBranch(), task.fingerprint, review) };
+    const text = async (): Promise<string> => this.#taskText(ticket, issue, await client.defaultBranch(), task.fingerprint, review);
+    if (reason !== undefined) {
+      const shown = withdrawnText && reason !== 'issue_not_trusted' && (await client.permission(issue.author));
+      return { ...task, reason, ...(shown ? { text: await text() } : {}) };
+    }
+    return { ...task, text: await text() };
   }
 
   // The Task of a ready issue: its front matter, then its title and body inside <issue>.

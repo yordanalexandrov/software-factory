@@ -277,6 +277,12 @@ function describeOutcome(action: string, result: unknown): Outcome {
   if (action === 'simplify') {
     return { level: 'ok', text: `Simplify: the Implementer applies the suggestions in iteration ${data.iteration} (state ${data.state}).` };
   }
+  if (action === 'issue-apply') {
+    return { level: 'ok', text: `The issue's new text is the job's Task: the Implementer works from it in iteration ${data.iteration} (state ${data.state}).` };
+  }
+  if (action === 'issue-ignore') {
+    return { level: 'ok', text: `Going on with the issue as it was: the review of iteration ${data.iteration} runs (state ${data.state}).` };
+  }
   if (action === 'settle') {
     const status = data.status === 'accepted_risk' ? 'accepted as a risk' : data.status === 'user_fix' ? 'to be fixed' : data.status;
     const waiting = Array.isArray(data.waiting) ? data.waiting : [];
@@ -316,7 +322,7 @@ function describeOutcome(action: string, result: unknown): Outcome {
 // The short words of a success, for the toast of the job page.
 const DONE_TEXT: Readonly<Record<string, string>> = {
   say: 'Message sent', quickfix: 'Quick fix sent', approve: 'Pushed', abort: 'Aborted', review: 'The review runs again', accept: 'The MR is being prepared', settle: 'Settled',
-  simplify: 'Simplify sent to the Implementer', archive: 'Archived', 'mr-create': 'Merge request opened', 'mr-merge': 'Merged', 'mr-status': 'MR status read',
+  simplify: 'Simplify sent to the Implementer', 'issue-apply': 'The new text sent to the Implementer', 'issue-ignore': 'The job goes on', archive: 'Archived', 'mr-create': 'Merge request opened', 'mr-merge': 'Merged', 'mr-status': 'MR status read',
   pause: 'Paused', resume: 'Resumed', restart: 'Restarted', handover: 'Handed over to your checkout', takeback: 'Taken back', 'handed-done': 'Your push is recorded',
   'merged-archive': 'Merged and archived',
   'suggestion-send': 'Suggestion sent', 'suggestion-dismiss': 'Suggestion dismissed',
@@ -636,6 +642,12 @@ async function settleUnknown(key: string): Promise<void> {
 
 // The confirmations, inline in the composer (the prototype's Abort), each with today's content;
 // the action is posted only from its button.
+// The answers to a stop of the job's GitHub issue, and the Fix section's title of Use the new text
+// (src/issue-watch.ts). Ignore the edit reads Go on after a withdrawal, as the stop row names it.
+const ISSUE_ACTIONS: readonly string[] = ['issue-apply', 'issue-ignore'];
+const ISSUE_FIX_TITLE = 'Issue changed';
+const confirmLabel = (action: string, job: JobRow | null): string => (action === 'issue-ignore' && job?.stop_code === 'issue_withdrawn' ? 'Go on' : ACTION_LABELS[action] ?? action);
+
 function openConfirm(action: string): void {
   const detail = state.detail;
   const job = detail?.job ?? null;
@@ -644,7 +656,7 @@ function openConfirm(action: string): void {
   }
   const key = keyOf(job);
   state.confirm = { action, key };
-  byId('confirm-title').textContent = `${ACTION_LABELS[action]} ${key}?`;
+  byId('confirm-title').textContent = `${confirmLabel(action, job)} ${key}?`;
   const host = job.mr_host?.host === 'gitlab' ? 'GitLab' : 'GitHub';
   const mrTitle = typeof detail.mr_title === 'string' ? detail.mr_title : '(the MR text\'s first line)';
   const texts: Readonly<Record<string, string>> = {
@@ -660,6 +672,10 @@ function openConfirm(action: string): void {
     abort: `Ends the job on branch ${job.branch}: the Implementer session stops and queued messages are dropped. The branch and its worktree stay as they are.`,
     archive: 'Archive the job: its worktree is removed and it leaves the board. The branch and its commits stay.',
     restart: `Starts ${job.ticket} again from its current Task file, as a new job on a fresh worktree and branch from ${job.base}. Thrown away: the Implementer session${job.state === 'paused' || job.state === 'needs_human' ? ' and its queued messages' : ''}, the worktree${typeof job.worktree === 'string' ? ` ${job.worktree}` : ''} with its uncommitted changes (unless kept below) and the branch ${job.branch}, deleted only when it has no commit beyond the base and was never pushed: otherwise nothing is touched and the restart is refused. The job's history is archived as sf reset does.`,
+    'issue-apply': `The issue's new text, whose diff the stop shows, becomes the job's Task. A Fix section “${ISSUE_FIX_TITLE}” with the diff goes to the Implementer, who works from the new text; the Claude review and the gate review the result as usual.`,
+    'issue-ignore': job.stop_code === 'issue_withdrawn'
+      ? 'The job goes on with the Task it started with: the review of the published iteration runs, and the issue being closed or unlabelled will not stop it again.'
+      : 'The job goes on with the text it started with: the review of the published iteration runs. The same edit will not stop it again; another edit of the issue will.',
     simplify: `Writes one Fix section “Simplify” with the suggestions below into the Task file; the Implementer applies them and the Claude review and the gate review the result as usual. The suggestions are recorded in the ledger as your choice, so a reviewer cannot ask for them back. It runs once per job.`,
     accept: job.stop_group === 'tests'
       ? `Accepts iteration ${job.iteration} without passing tests (${testsCommand(key)}); the MR text records it under ### Checks.`
@@ -725,7 +741,7 @@ function renderConfirmButton(): void {
   const job = state.detail?.job;
   ok.textContent = confirm.action === 'mr-create' ? 'Create the merge request'
     : confirm.action === 'mr-merge' ? `Merge #${job?.mr?.number} into ${job?.base}`
-    : confirm.action === 'simplify' || confirm.action === 'archive' ? ACTION_LABELS[confirm.action]!
+    : confirm.action === 'simplify' || confirm.action === 'archive' || ISSUE_ACTIONS.includes(confirm.action) ? confirmLabel(confirm.action, job ?? null)
     : confirm.action === 'accept' ? (job?.stop_group === 'simplify' ? 'Skip and prepare the MR' : 'Accept and prepare the MR')
     : confirm.action === 'restart' ? (byIdAs('keep-files', 'input').checked ? 'Restart, keep the files' : 'Restart')
     : confirm.action === 'approve' ? (byIdAs('as-is', 'input').checked ? 'Approve: push as it is' : 'Approve: push the branch') : discard ? 'Abort and discard the branch' : 'Abort, keep the worktree';
@@ -799,7 +815,7 @@ function act(action: string): void {
     composerAct(action, job);
   } else if (action === 'review-mr') {
     go(key, 'mr');
-  } else if (['abort', 'restart', 'approve', 'accept', 'simplify', 'mr-create', 'mr-merge', 'archive'].includes(action)) {
+  } else if (['abort', 'restart', 'approve', 'accept', 'simplify', ...ISSUE_ACTIONS, 'mr-create', 'mr-merge', 'archive'].includes(action)) {
     openConfirm(action);
   } else if (action === 'resume') {
     const message = byIdAs('msg', 'textarea').value;

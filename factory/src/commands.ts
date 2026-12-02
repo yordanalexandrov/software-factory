@@ -12,6 +12,7 @@ import { FactoryError } from './errors.js';
 import type { Execution } from './execution.js';
 import { FINDINGS_ANSWERS, FINDINGS_COMMANDS } from './findings-checklist.js';
 import type { OpenRequest, ReviewThread } from './forge-comments.js';
+import { type IssueChoice, ISSUE_CHOICES } from './issue-watch.js';
 import { type Decision, DECISIONS } from './ledger.js';
 import { localTime } from './local-time.js';
 import { NORMS_ANSWERS, NORMS_COMMANDS } from './norms.js';
@@ -148,6 +149,11 @@ export const COMMANDS = {
     name: 'simplify', args: ['<workspace>', '<ticket>'],
     description: 'Apply the simplification pass\'s suggestions (needs_human with simplify_offered): one Fix section "Simplify", reviewed as usual; sf accept skips them',
     run: (s, [w = '', t = '']) => s.execution.simplify(w, t),
+  },
+  issue: {
+    name: 'issue', args: ['<workspace>', '<ticket>', ISSUE_CHOICES.join('|')],
+    description: 'Answer a job its GitHub issue stopped (needs_human with issue_changed or issue_withdrawn): apply makes the issue\'s new text the job\'s Task and sends the diff as a Fix section (issue_changed only); ignore goes on with the text the job started with, and the same edit or withdrawal never stops it again',
+    run: (s, [w = '', t = '', choice = '']) => s.execution.issueChoice(w, t, choice as IssueChoice),
   },
   settle: {
     name: 'settle', args: ['<workspace>', '<ticket>', '<id>', DECISIONS.join('|'), '[note...]'],

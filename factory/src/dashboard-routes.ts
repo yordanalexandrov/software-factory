@@ -124,6 +124,10 @@ export const POST_ROUTES = {
   }),
   // sf simplify: the Execution refuses any state but needs_human with simplify_offered.
   simplify: job({ ...EMPTY, command: 'simplify', call: (actions, _queue, [w, t]) => actions.simplify(w, t) }),
+  // sf issue apply and ignore (src/issue-watch.ts): the Execution refuses any state but needs_human
+  // with issue_changed (apply) or issue_changed and issue_withdrawn (ignore).
+  'issue-apply': job({ ...EMPTY, command: 'issue', call: (actions, _queue, [w, t]) => actions.issueChoice(w, t, 'apply') }),
+  'issue-ignore': job({ ...EMPTY, command: 'issue', call: (actions, _queue, [w, t]) => actions.issueChoice(w, t, 'ignore') }),
   // The Archive of a Done card or job page: a finished job leaves the board as with sf reset (the
   // history is archived, a kept worktree removed, the branch and its commits untouched), and its Task
   // file goes to the archive while it is active (Setup's ticket archive, through the Execution). A live

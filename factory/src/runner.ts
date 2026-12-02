@@ -36,6 +36,8 @@ export type RunnerRequest =
   | { kind: 'settle'; id: string; decision: Decision; note: string }
   // The user's Simplify on the offer of the simplification pass.
   | { kind: 'simplify' }
+  // The user's choice on a job its GitHub issue stopped (src/issue-watch.ts).
+  | { kind: 'issue'; choice: 'apply' | 'ignore' }
   // The user's Resume of a paused job, with the message for the Implementer ('' for none).
   | { kind: 'resume'; message: string }
   // The user's Retry of a transient MR preparation failure: MR preparation runs again,

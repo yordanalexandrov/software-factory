@@ -6,7 +6,7 @@
 // with the checks are health.js's; this file gives the pill its running count and fills the
 // popover's run queue part (the run limit's stepper, the queue's status, the GitHub workspaces'
 // discovery lines of board-github.js and the rule at a usage limit's reset), which shows only when
-// the tickets payload carries the queue. A classic script,
+// the tickets payload carries the queue. Last, the toast: the page's one message at a time. A classic script,
 // loaded in order with defer, sharing the page's globals with the others. This file has no import
 // or export on purpose: the compiler keeps it a script, so its top-level names stay the page's
 // globals.
@@ -185,4 +185,35 @@ function initHeader(): void {
     state.filter = filter.value;
     renderBoard();
   });
+}
+
+// ---------- The toast: the page's messages ----------
+
+// An ok or info message of the toast goes after this long, unless the pointer is on it.
+const TOAST_MS = 6000;
+
+// One message at a time, a new one replacing the old: ok and info go after TOAST_MS (not while
+// the pointer is on it), errors stay until closed; × and Escape close it.
+function toast(outcome: Outcome | null): void {
+  const node = byId('toast');
+  clearTimeout(state.toastTimer ?? undefined);
+  state.toastTimer = null;
+  state.toastLevel = outcome?.level ?? null;
+  if (outcome === null) {
+    node.hidden = true;
+    byId('toast-text').textContent = '';
+    return;
+  }
+  const alert = outcome.level === 'error' || outcome.level === 'warn';
+  node.setAttribute('role', alert ? 'alert' : 'status');
+  node.className = alert ? 'err' : '';
+  byId('toast-text').textContent = outcome.text;
+  node.hidden = false;
+  armToast();
+}
+
+function armToast(): void {
+  if ((state.toastLevel === 'ok' || state.toastLevel === 'info') && !state.toastHover && state.toastTimer === null) {
+    state.toastTimer = setTimeout(() => toast(null), TOAST_MS);
+  }
 }

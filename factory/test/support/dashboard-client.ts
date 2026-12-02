@@ -175,6 +175,7 @@ export function openStream(url: URL): Promise<Stream> {
 
 export type Call = ['start', string, string] | ['approve', string, string] | ['abort', string, string, boolean] | ['say', string, string, string] | ['quickFix', string, string, string] | ['retryReview', string, string] | ['retryMr', string, string] | ['acceptGate', string, string] | ['settle', string, string, string, string, string] | ['archiveFinished', string, string]
   | ['createMergeRequest', string, string] | ['mergeMergeRequest', string, string] | ['mergeRequestStatus', string, string] | ['simplify', string, string]
+  | ['issueChoice', string, string, string]
   | ['pause', string, string] | ['resumePaused', string, string, string] | ['restart', string, string, boolean]
   | ['handover', string, string] | ['takeback', string, string] | ['handedDone', string, string] | ['markMerged', string, string] | ['checkHandedOver', string, string, number]
   | ['mergeRequestView', string, string] | ['saveMr', string, string, MrInput] | ['resetMr', string, string]
@@ -210,6 +211,7 @@ export function fakeActions(answer: unknown = { state: 'pushed', branch: 'T-1-de
     acceptGate: (workspace, ticket) => reply(['acceptGate', workspace, ticket]),
     settle: (workspace, ticket, id, decision, note) => reply(['settle', workspace, ticket, id, decision, note ?? '']),
     simplify: (workspace, ticket) => reply(['simplify', workspace, ticket]),
+    issueChoice: (workspace, ticket, choice) => reply(['issueChoice', workspace, ticket, choice]),
     archiveFinished: (workspace, ticket) => reply(['archiveFinished', workspace, ticket]),
     createMergeRequest: (workspace, ticket) => reply(['createMergeRequest', workspace, ticket]),
     mergeMergeRequest: (workspace, ticket) => reply(['mergeMergeRequest', workspace, ticket]),

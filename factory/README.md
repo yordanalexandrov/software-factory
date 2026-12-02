@@ -78,6 +78,7 @@ bin/sf review <workspace> <ticket>             # retry a failed Claude review (n
 bin/sf retry <workspace> <ticket>              # retry a transient MR preparation failure (fetch_failed, mr_serve_restarted, mr_interrupted, mr_commit_failed, mr_rebase_failed, mr_failed) or a stop of the guard (guard_hit, guard_terms_invalid, guard_failed), a test command that could not run (tests_unavailable) or a part whose `builds_on` ticket has no prepared commit (builds_on_not_ready) without a new review; on mr_push_failed: push again; needs sf serve
 bin/sf accept <workspace> <ticket>             # accept the last iteration over a stopped gate (gate_rounds, gate_budget, gate_failed) or a ledger stop (review_churn, review_disputed), with a clean Claude review or none on the job, or at the Fix round limit (iteration_limit) whatever the last verdict, and prepare the MR; or skip the simplification pass's suggestions (simplify_offered); needs sf serve
 bin/sf simplify <workspace> <ticket>           # apply the simplification pass's suggestions (needs_human with simplify_offered): one Fix section "Simplify", reviewed as usual; needs sf serve
+bin/sf issue <workspace> <ticket> apply|ignore # answer a job its GitHub issue stopped (issue_changed, issue_withdrawn): apply uses the issue's new text (issue_changed only), ignore goes on with the text the job started with (section GitHub issues, Issue changes during a job); needs sf serve
 bin/sf settle <workspace> <ticket> <id> accept|fix [note...]  # settle an escalated or contested finding of the ledger (needs_human); needs sf serve
 bin/sf status [<workspace> <ticket>]           # one job (with its worktree, sensitive, out-of-scope and deleted paths) or all jobs, with estimated cost and elapsed time, and the dashboard's full URL; works without sf serve
 bin/sf watch <workspace> <ticket> [--once]     # the session live; works without sf serve
@@ -5003,6 +5004,8 @@ words of each row, keyed by `stop_code`:
 | Code | Kind | Reason on the card | Button |
 |---|---|---|---|
 | `simplify_offered` | decision | Simplification offered | Simplify or skip |
+| `issue_changed` | decision | The issue changed | Decide |
+| `issue_withdrawn` | decision | The issue was withdrawn | Decide |
 | `escalated` | decision | Question for you | Answer N questions |
 | `review_disputed` | decision | A reviewer disputes a contest | Settle N findings |
 | `review_churn` | decision | Fixes keep making findings | Decide N findings |
@@ -5044,6 +5047,8 @@ confirmation where it has one; *Tell it to go on* is a message, "Go on." when th
 | Code | The stop block shows | The composer's actions |
 |---|---|---|
 | `simplify_offered` | each suggestion: its path, what, why and the lines it saves | Simplify, Skip (Accept and prepare MR without them: they are listed on the Merge request screen), Send, Abort… |
+| `issue_changed` | the stop's message: what changed in the issue, with the diff's first lines | Use the new text, Ignore the edit (each with its confirmation), Restart…, Abort… |
+| `issue_withdrawn` | the stop's message: the issue was closed or lost its ready label | Go on (with its confirmation), Abort… |
 | `escalated` | each escalated finding with the Implementer's question, a note and *Accept risk* / *Must fix* (sent at once) | Send, Abort… |
 | `review_disputed` | each contested finding with the contest, its evidence and the reviewer's reason, a note and *Accept risk* / *Must fix* | Accept and prepare MR (with a clean Claude review), Send, Abort… |
 | `review_churn` | the open findings of the ledger (*Accept risk* / *Must fix* on those to settle: the settlement is only recorded, the job stays `needs_human`) | Accept and prepare MR (with a clean Claude review), Send, Abort… |
@@ -5491,8 +5496,8 @@ naming the type, when a type of `web/types.d.ts` has neither.
   comments by kind, Send, Send chosen, Dismiss and Dismiss all), drawn again only when what it shows
   changed.
 - `header.js`: the top bar of the home and the board: what waits for you, the pages, the workspace
-  filter, the pill's running count, the run limit and the reset rule.
-- `board.js`: board, cards, workspaces and dependencies, queue, toast.
+  filter, the pill's running count, the run limit and the reset rule; the toast.
+- `board.js`: board, cards, workspaces and dependencies, queue.
 - `coordinator.js`: the Coordinator card (section Coordinator card), read-only but for a click on Zen's screen, which asks for a status (`POST api/coordinator/request`).
 - `routing.js`: the view shown, routing, the delegated click, input, change and key handlers.
 - `home.js`: the two main views (`showMain`, `back`) and the home (section Home): Needs you and the
@@ -5593,6 +5598,8 @@ shares; the setup, Task check, task and attachment posts have their own handlers
 | `POST api/jobs/<ws>/<ticket>/review` | `{}` | `Execution.retryReview(ws, ticket)` (`sf review`): the failed review of the last iteration runs again; result `{state, iteration}`; `409 invalid_state` unless the job is `needs_human` with `review_failed`, `409 review_off` with `SF_REVIEW=off`; answered by the job's runner, so `500 runner_failed` or `500 runner_timeout` can come back |
 | `POST api/jobs/<ws>/<ticket>/settle` | `{"id": string, "decision": "accept" \| "fix", "note"?: string}` | `Execution.settle(ws, ticket, id, decision, note)` (`sf settle`, SF-052): the settlement of an escalated or contested ledger entry; result `{state, id, status, waiting}`; `409 invalid_state` unless the job is `needs_human` and the entry escalated or contested; `400 invalid_content` for a bad id, decision or note; `500 ledger_invalid` when `ledger.json` cannot be read; answered by the job's runner |
 | `POST api/jobs/<ws>/<ticket>/simplify` | `{}` | `Execution.simplify(ws, ticket)` (`sf simplify`, SF-055): the Fix section "Simplify" with the suggestions of the simplification pass and their ledger entries, then the next iteration; result `{state, iteration, check_after_minutes}`; `409 invalid_state` unless the job is `needs_human` with `simplify_offered` (and never a second time); `409 worktree_missing`; answered by the job's runner, so `500 runner_failed` or `500 runner_timeout` can come back |
+| `POST api/jobs/<ws>/<ticket>/issue-apply` | `{}` | `Execution.issueChoice(ws, ticket, 'apply')` (`sf issue <ws> <ticket> apply`): the issue's new text the stop showed becomes the job's Task, then one Fix section "Issue changed" with its diff and the next iteration; result `{state, iteration, check_after_minutes}`; `409 invalid_state` unless the job is `needs_human` with `issue_changed` and its pending change; answered by the job's runner, so `500 runner_failed` or `500 runner_timeout` can come back |
+| `POST api/jobs/<ws>/<ticket>/issue-ignore` | `{}` | `Execution.issueChoice(ws, ticket, 'ignore')` (`sf issue <ws> <ticket> ignore`): the edit (or the withdrawal) is recorded as accepted and the review of the published iteration runs; result `{state, iteration}`; `409 invalid_state` unless the job is `needs_human` with `issue_changed` or `issue_withdrawn` and its pending record; `409 worktree_missing`; answered by the job's runner |
 | `POST api/jobs/<ws>/<ticket>/accept` | `{}` | `Execution.acceptGate(ws, ticket)` (`sf accept`, SF-047): the override of the stopped gate, then MR preparation; result `{state, iteration, branch}`; `409 invalid_state` with the reason unless the job is `needs_human` with `gate_rounds`, `gate_budget`, `gate_failed`, `review_churn`, `review_disputed`, `iteration_limit` (SF-115) or `simplify_offered` (Skip, SF-055) and a clean Claude review of the last iteration (none needed at `iteration_limit`, nor for a job without the Claude review, SF-131); the MR preparation's refusals (`409 worktree_missing`, `409 turn_running`); answered by the job's runner, so `500 runner_failed` or `500 runner_timeout` can come back |
 | `POST api/jobs/<ws>/<ticket>/mr-create` | `{}` | `Execution.createMergeRequest(ws, ticket)` (`sf mr create`, SF-048): result `{state, branch, title?, link?, mr?: {host, number, url, state, reused}, error?}`; from `ready_for_human_review` it waits for the job's runner like approve; `409` for `invalid_state`, `runner_active`, `mr_token_missing`, `mr_host_unsupported`, `mr_text_missing`; `502` for `mr_auth_failed`, `mr_host_error`, `mr_host_unreachable` |
 | `POST api/jobs/<ws>/<ticket>/mr-save` | `{"title": string, "body": string, "branch"?: string, "base"?: string}` | `Execution.saveMr(ws, ticket, input)` (SF-080): the MR text saved, the prepared commit's message rewritten, the branch renamed and the base changed when given and different; result `{state, branch, base, edited, prepared_commit}`; `400 mr_text_invalid`, `409` for `invalid_state`, `runner_active`, `branch_changed`, `branch_locked`, `base_unrelated`, `mr_text_missing`; its body may be up to 6 × 64 KiB + 1 KiB (an MR text of 64 KiB, escaped); the pages that show the job get its detail |
@@ -7299,6 +7306,45 @@ ticket and the error's code, never a matched term; it changes no job, shows noth
 and the next change or the next 10-minute pass tries again; an unreadable job fails its own
 ticket's sync only. A workspace without `task_source`
 sees no request and no log line.
+
+### Issue changes during a job
+
+A job never works on from a stale issue without you knowing (`src/issue-watch.ts`). At the end
+of each working turn of a job of a workspace with `task_source`, once the iteration is published
+and after an escalation's stop (which stops first), the job's runner reads its issue live, past
+the source's cache, before the review starts. MR preparation's turns are not read.
+
+- **What counts.** An edit of the issue's title or body: its content fingerprint differs from the
+  one in the job's `source.json`. Labels other than the ready label and comments never count. A
+  closed issue, or one without the ready label, is a withdrawal; a withdrawal wins over an edit.
+- **The two stops.** An edit stops the job with `issue_changed`: its message says the issue
+  changed and gives the first lines of the diff from the job's Task to the new one (as the source
+  cleans and redacts both; the diff is kept up to 16 KB). A withdrawal stops it with
+  `issue_withdrawn` ("The issue #N was closed." or "... lost the label <ready>."). The issue shows
+  the needs-you label and one comment (GitHub feedback, above).
+- **A failed read** (GitHub refusing or not answering) never stops the job: it is one line in the
+  job's `runner.log` with the workspace, the ticket and the error's code, the review runs, and the
+  next turn's end reads again. The job's own files are no read of GitHub: an unreadable
+  `source.json` or `issue-changes.json`, or a stop's record that cannot be written, stops the job
+  with `publish_failed` ("Iteration N was published, but the job's issue records … could not be
+  read or written; no review ran.") and no review runs.
+- **Your choices**, on the job's page or with `sf issue <workspace> <ticket> apply|ignore`:
+  - *Use the new text* (`apply`, `issue_changed` only): the text the stop showed (not a new
+    read) becomes the job's Task in `source.json`, its Fix sections kept, and one Fix section
+    `## Fix N: Issue changed` with the diff goes to the Implementer; the round is reviewed as usual.
+  - *Ignore the edit* (`ignore`): the job goes on with the text it started with, and the review of
+    the published iteration runs. The same edit never stops the job again; another edit does.
+    After `issue_withdrawn` the same button is *Go on*: the close or the lost label never stops the
+    job again, but an edit of the withdrawn issue still does (the source gives the text of a closed
+    or unlabelled issue whose author has write access; without it an edit cannot be shown and does
+    not stop the job).
+  - *Restart* starts a new job from the issue as it is now; *Abort* ends the job.
+  Any other job or state refuses the choice (`invalid_state`) with nothing written; each choice is
+  an `issue_choice` event of the job.
+- **`issue-changes.json`** in the job directory holds what you ignored and the pending stop:
+  `{accepted: [fingerprint…], withdrawn_accepted: ["closed" | "unlabelled"…], pending: null |
+  {kind: "changed", fingerprint, title, body, text, diff, read_at} | {kind: "withdrawn", reason,
+  read_at}}`, written atomically and read strictly (`issue_changes_invalid`); without it, all is empty.
 
 ## Norms
 

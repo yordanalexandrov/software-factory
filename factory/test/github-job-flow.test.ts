@@ -1,7 +1,7 @@
 // A GitHub issue ticket's job end to end (GHA-30): the real `sf serve` and `sf` CLI, the fake Claude
 // Code and a fake GitHub on loopback. Start freezes the ready issue's Task in the job's source.json;
 // the worktree, task.md and review-task.md hold that frozen Task; a fix round adds its section there
-// and never to the checkout; an edit of the issue after Start changes nothing the job reads; Resume
+// and never to the checkout; a label of the issue added after Start changes nothing the job reads; Resume
 // sees no change. An issue that is not ready refuses the start and leaves no job; sf serve's
 // discovery queues a ready issue by itself beside a file ticket of another workspace, and the
 // queue's own start of a GitHub ticket records its claim.
@@ -63,7 +63,7 @@ async function githubCheckout(env: Env, name: string): Promise<string> {
 
 const exists = (path: string): Promise<boolean> => stat(path).then(() => true, () => false);
 
-test('a GitHub job starts from the frozen issue, a fix round adds its section to source.json only, later issue edits change nothing, Resume sees no change', async () => {
+test('a GitHub job starts from the frozen issue, a fix round adds its section to source.json only, a later label changes nothing, Resume sees no change', async () => {
   resetFake();
   fake.issues[12] = githubIssue(REPO, 12);
   const env = await githubEnv('github-flow', { SF_REVIEW: 'on' });
@@ -81,8 +81,9 @@ test('a GitHub job starts from the frozen issue, a fix round adds its section to
   const served = await serve(env);
   try {
     assert.equal((await call(served, 'start', { workspace: 'app', ticket: 'EL-12' })).state, 'working');
-    // The issue edited right after Start: the job never reads it again.
-    fake.issues[12] = githubIssue(REPO, 12, { body: 'Edited after the start.' });
+    // A label added right after Start: never a change of the job's Task (an edit of the title or
+    // body stops the job: test/issue-choice.test.ts).
+    fake.issues[12] = githubIssue(REPO, 12, { labels: [{ name: 'ready-for-agent' }, { name: 'Edited after the start' }] });
 
     const record = (await readJobSource(jobDir))!;
     const text = record.text;
