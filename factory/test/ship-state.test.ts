@@ -118,7 +118,8 @@ test('registry: auto_ship with the GitHub task source loads (autoShip: true); on
 });
 
 test('state format: STATE_VERSION and MIGRATIONS stay one migration per step; 12 → 13 rewrites nothing, and a factory of 12 refuses the new state', async () => {
-  assert.equal(STATE_VERSION, 13);
+  // GHA-80 raised it to 14 (ci and merge in ship.json); its step is checked in state-version.test.ts.
+  assert.equal(STATE_VERSION, 14);
   assert.deepEqual(MIGRATIONS.map((migration) => migration.from), Array.from({ length: STATE_VERSION - 1 }, (_, index) => index + 1));
   const dir = join(temp, 'state-version');
   const jobDir = join(dir, 'jobs', 'app', 'EL-3');
@@ -126,7 +127,7 @@ test('state format: STATE_VERSION and MIGRATIONS stay one migration per step; 12
   const job = '{"state":"shipping"}\n';
   await writeFile(join(jobDir, 'job.json'), job);
   await writeFile(join(dir, STATE_VERSION_FILE), '12\n');
-  assert.deepEqual(await checkStateVersion(dir), { found: 12, version: 13, migrated: [12] });
+  assert.deepEqual(await checkStateVersion(dir), { found: 12, version: 14, migrated: [12, 13] });
   assert.equal(await readFile(join(jobDir, 'job.json'), 'utf8'), job);
   await assert.rejects(checkStateVersion(dir, { current: 12 }), { code: 'state_too_new' });
 });

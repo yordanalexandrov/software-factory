@@ -10,30 +10,40 @@
 //   prepared commit) and the push of that commit.
 // - open_pr: the branch's open pull request, or a new one (MrPart.openMr, with "Closes #<n>"),
 //   recorded on the job; the worktree goes as after approve's push.
-// - wait: every poll the pull request's state: open waits; merged moves the job to pushed
-//   (shipped) and finishes the issue's claim; closed unmerged stops the job (pr_closed). A failed
-//   read is logged and the next poll reads again. The factory never merges here.
+// - wait: the CI gate and the merge (src/execution/ship-ci.ts, outside the operation lock, which it
+//   takes for each write): the CI of the pushed commit is polled until it lets the factory merge
+//   that commit (src/execution/ship-merge.ts), which moves the job to pushed (shipped) and finishes
+//   the issue's claim, or until the job stops (ci_missing, ci_unknown, ci_failed, ship_head_moved,
+//   ship_pr_closed, ship_base_moved, ship_check_failed, ship_merge_refused).
 // Each external call is recorded before (status started) and after (the next step's pending), so
 // resumeShipping after a restart of sf serve reads the issue and pushes the same commit again (a
 // no-op when it is on origin), finds the open pull request instead of opening a second one (or keeps
-// the one the job records, closed or merged meanwhile), or polls. A Retry of a
-// ship_failed stop (retry) takes the step it stopped at on again.
-import { ClaimStore } from '../claims.js';
+// the one the job records, closed or merged meanwhile), or polls with the deadlines it had. A Retry
+// of a ship_failed stop, or of a stop of the CI gate or the merge (SHIP_STOP_CODES), takes the step
+// it stopped at on again; at wait, the CI wait starts anew.
 import { pushedBranch } from '../continues.js';
 import { FactoryError } from '../errors.js';
 import { type Forge, forgeFor } from '../forge.js';
+import { ciReadsFor } from '../forge-ci.js';
 import { watchIssue } from '../issue-watch.js';
 import { readJobSource } from '../job-source.js';
 import { type Job, type JobMr, type JobState, now } from '../jobs.js';
 import { originUrl, pushBranch } from '../mr.js';
 import type { Workspace } from '../registry.js';
-import { PR_CLOSED, readShip, SHIP_FAILED, type ShipRecord, writeShip } from '../ship-state.js';
+import { readShip, SHIP_FAILED, type ShipRecord, writeShip } from '../ship-state.js';
+import { SHIP_STOP_CODES } from '../stops.js';
 import { removeWorktree } from '../worktree.js';
 import type { MrContent } from './dto.js';
 import type { JobStorePort, LockPort, NoticePort, RunnerPort, SettingsPort } from './ports.js';
+import { CI_POLL_MS, ShipCi } from './ship-ci.js';
+import { ShipMerge } from './ship-merge.js';
+import type { MergeCheckPorts } from '../merge-check.js';
 
-// How often the wait step polls the pull request, and a failed issue read before the push is tried again.
+// How long the step after the pull request waits before the CI wait begins, and a failed issue read
+// before the push is tried again.
 export const SHIP_POLL_MS = 2 * 60_000;
+// The codes whose Retry is this path's: ship_failed and the CI gate's and the merge's stops.
+const SHIP_RETRY_CODES: readonly string[] = [SHIP_FAILED, ...SHIP_STOP_CODES];
 // How long the push step tries to read the issue before it stops the job.
 export const ISSUE_READ_GIVE_UP_MS = 30 * 60_000;
 
@@ -44,8 +54,9 @@ export interface ShipMr {
   openMr(job: Job, forge: Forge, content: MrContent): Promise<JobMr & { reused: boolean }>;
 }
 
-// The step's outcome: go on after a wait (0: at once), or the drive ends.
-type Next = { after: number } | 'end';
+// The step's outcome: go on after a wait (0: at once), the CI wait of the job (outside the lock),
+// or the drive ends.
+type Next = { after: number } | { ci: Job } | 'end';
 
 const errorText = (error: unknown): { code: string; message: string } => (error instanceof FactoryError
   ? { code: error.code, message: error.message }
@@ -59,18 +70,30 @@ export class ShipPart {
   readonly #settings: SettingsPort;
   readonly #mr: ShipMr;
   readonly #pollMs: number;
+  readonly #ci: ShipCi;
   // The drive of each job ("<workspace>/<ticket>") and the wake of its wait, while one runs.
   readonly #drives = new Map<string, { done: Promise<void>; wake: (() => void) | undefined }>();
   #stopped = false;
 
-  constructor(store: JobStorePort, locks: LockPort, runner: RunnerPort, notice: NoticePort, settings: SettingsPort, mr: ShipMr, pollMs = SHIP_POLL_MS) {
+  // checks: the merge check's other ports, for the merge (src/execution/ship-merge.ts). pollMs: the
+  // tests' shorter poll, for both waits; without it SHIP_POLL_MS, and CI_POLL_MS for CI.
+  constructor(
+    store: JobStorePort, locks: LockPort, runner: RunnerPort, notice: NoticePort, settings: SettingsPort, mr: ShipMr, checks: Pick<MergeCheckPorts, 'sessions' | 'stop'>,
+    pollMs?: number,
+  ) {
     this.#store = store;
     this.#locks = locks;
     this.#runner = runner;
     this.#notice = notice;
     this.#settings = settings;
     this.#mr = mr;
-    this.#pollMs = pollMs;
+    this.#pollMs = pollMs ?? SHIP_POLL_MS;
+    const merge = new ShipMerge({ store, locks, settings, ...checks }, async (job) => this.#forge(job, await settings.resolve(job.workspace)));
+    this.#ci = new ShipCi(store, locks, settings, {
+      merge: (job) => merge.merge(job),
+      forge: (job, workspace) => this.#forge(job, workspace),
+      ciReads: async (workspace) => ciReadsFor(await originUrl(workspace.workCheckout), settings.config.forge),
+    }, { pollMs: pollMs ?? CI_POLL_MS });
   }
 
   // A shipping job's drive, in sf serve only: started unless one runs, which is woken from its wait
@@ -113,18 +136,24 @@ export class ShipPart {
     await Promise.all(running.map((drive) => drive.done));
   }
 
-  // The user's Retry (sf retry, the dashboard's Retry) of a job this path stopped with ship_failed
-  // whose ship.json is not done: the step it stopped at is taken on again (pending, its last error
-  // cleared; sf serve's state listener drives it). Undefined for any other job, which the Retry's
-  // other paths take. In sf serve, under the lock.
+  // The user's Retry (sf retry, the dashboard's Retry) of a job this path stopped with ship_failed or
+  // a stop of the CI gate or the merge (SHIP_STOP_CODES) whose ship.json is not done: the step it
+  // stopped at is taken on again (pending, its last error cleared; sf serve's state listener drives
+  // it). At wait the CI wait starts anew: the CI record goes (new deadlines), and so does a merge
+  // requested but not done (the next poll reads the pull request first). Undefined for any other
+  // job, which the Retry's other paths take. In sf serve, under the lock.
   retry(workspaceName: string, ticket: string): Promise<{ state: JobState; iteration: number; branch: string } | undefined> {
     return this.#locks.locked(async () => {
       const job = await this.#store.job(workspaceName, ticket);
-      const ship = job.state === 'needs_human' && job.error?.code === SHIP_FAILED ? await readShip(this.#store.jobs, workspaceName, ticket) : undefined;
+      const code = job.error?.code;
+      const ship = job.state === 'needs_human' && code !== undefined && SHIP_RETRY_CODES.includes(code) ? await readShip(this.#store.jobs, workspaceName, ticket) : undefined;
       if (ship === undefined || ship.step === 'done') {
         return undefined;
       }
-      await writeShip(this.#store.jobs, workspaceName, ticket, { ...ship, status: 'pending', step_at: now(), last_error: null });
+      const { ci: _ci, merge, ...kept } = ship;
+      await writeShip(this.#store.jobs, workspaceName, ticket, {
+        ...kept, ...(merge !== undefined && merge.merged ? { merge } : {}), status: 'pending', step_at: now(), last_error: null,
+      });
       // from: needs_human (the guard above)
       const next = await this.#store.transition(job, 'shipping', 'ship');
       return { state: next.state, iteration: next.iteration, branch: next.branch };
@@ -136,6 +165,10 @@ export class ShipPart {
       const next = await this.#locks.locked(() => this.#step(workspace, ticket, createdAt));
       if (next === 'end') {
         return;
+      }
+      if ('ci' in next) {
+        await this.#ci.run(next.ci, (ms) => this.#sleep(ms, drive));
+        continue;
       }
       if (next.after > 0) {
         await new Promise<void>((resolve) => {
@@ -152,6 +185,25 @@ export class ShipPart {
         });
       }
     }
+  }
+
+  // The CI wait's sleep between polls, woken by a kick or stop(): whether the drive goes on.
+  #sleep(ms: number, drive: { wake: (() => void) | undefined }): Promise<boolean> {
+    if (this.#stopped) {
+      return Promise.resolve(false);
+    }
+    return new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => {
+        drive.wake = undefined;
+        resolve(!this.#stopped);
+      }, ms);
+      timer.unref();
+      drive.wake = () => {
+        clearTimeout(timer);
+        drive.wake = undefined;
+        resolve(!this.#stopped);
+      };
+    });
   }
 
   // One step of the job's path, under the lock.
@@ -176,7 +228,10 @@ export class ShipPart {
       case 'open_pr':
         return this.#openPr(job, workspace, ship);
       case 'wait':
-        return this.#wait(job, workspace, ship);
+        if (ship.pr === null || job.mr === null) {
+          return this.#stop(job, SHIP_FAILED, 'The job waits for a pull request it has no record of; abort the job, or restart it.');
+        }
+        return { ci: job };
       case 'done':
         return 'end';
     }
@@ -252,35 +307,6 @@ export class ShipPart {
     await this.#write(job, { ...ship, step: 'wait', status: 'pending', pr: { number: mr.number, url: mr.url }, step_at: now(), last_error: null });
     console.log(`${job.workspace}/${job.ticket}: pull request #${mr.number} open, waiting for its merge (${mr.url})`);
     return { after: this.#pollMs };
-  }
-
-  // The wait step: one read of the pull request. The factory never merges it.
-  async #wait(job: Job, workspace: Workspace, ship: ShipRecord): Promise<Next> {
-    if (ship.pr === null || job.mr === null) {
-      return this.#stop(job, SHIP_FAILED, 'The job waits for a pull request it has no record of; abort the job, or restart it.');
-    }
-    const pr = ship.pr;
-    let status: { state: JobMr['state']; merge_commit?: string };
-    try {
-      status = await (await this.#forge(job, workspace)).status(pr.number);
-    } catch (error) {
-      console.error(`ship: ${job.workspace} ${job.ticket}: the pull request #${pr.number} could not be read (${errorText(error).code}); the next poll reads it again`);
-      return { after: this.#pollMs };
-    }
-    if (status.state === 'open') {
-      return { after: this.#pollMs };
-    }
-    const recorded: Job = { ...job, mr: { ...job.mr, state: status.state, ...(status.merge_commit !== undefined ? { merge_commit: status.merge_commit } : {}) } };
-    await this.#recordMr(recorded, 'updated');
-    if (status.state === 'closed') {
-      return this.#stop(recorded, PR_CLOSED, `The pull request #${pr.number} was closed without being merged (${pr.url}). Restart the ticket, or abort the job.`);
-    }
-    // from: shipping (#step)
-    const pushed = await this.#store.transition(recorded, 'pushed', 'shipped', undefined, [`Pull request #${pr.number} merged into ${job.base}`, pr.url]);
-    await new ClaimStore(this.#settings.config.stateDir).settle(this.#store.jobs).catch((error: unknown) => console.error(error));
-    await this.#write(pushed, { ...ship, step: 'done', status: 'pending', step_at: now(), last_error: null });
-    console.log(`${job.workspace}/${job.ticket}: pull request #${pr.number} merged`);
-    return 'end';
   }
 
   // The job with its worktree removed, as after approve's push (not yet written); a removal that

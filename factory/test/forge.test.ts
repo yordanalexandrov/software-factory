@@ -138,7 +138,7 @@ test('GitHub: create opens a pull request with the title and body, then reuses i
 
     fake.checkRuns.push({ status: 'completed', conclusion: 'success' }, { status: 'completed', conclusion: 'success' }, { status: 'in_progress', conclusion: null });
     assert.deepEqual(await forge.status(1), {
-      number: 1, url: 'https://github.com/acme/app/pull/1', state: 'open', draft: false, mergeable: true, checks: '2 passed, 1 running', behind: 0,
+      number: 1, url: 'https://github.com/acme/app/pull/1', state: 'open', draft: false, mergeable: true, head: 'd'.repeat(40), checks: '2 passed, 1 running', behind: 0,
       pipeline: { state: 'running', text: '2 passed, 1 running', url: 'https://github.com/acme/app/pull/1/checks' },
     });
 
@@ -147,7 +147,7 @@ test('GitHub: create opens a pull request with the title and body, then reuses i
     assert.equal(merge.path, '/repos/acme/app/pulls/1/merge');
     // Merge method merge; the commit title is left to GitHub.
     assert.deepEqual(merge.body, { merge_method: 'merge' });
-    assert.deepEqual(await forge.status(1), { number: 1, url: 'https://github.com/acme/app/pull/1', state: 'merged', draft: false, mergeable: false, reason: 'it is merged', merge_commit: FAKE_MERGE_SHA });
+    assert.deepEqual(await forge.status(1), { number: 1, url: 'https://github.com/acme/app/pull/1', state: 'merged', draft: false, mergeable: false, head: 'd'.repeat(40), reason: 'it is merged', merge_commit: FAKE_MERGE_SHA });
     assert.deepEqual(await refusal(forge.merge(1)), { code: 'mr_not_open', message: 'Pull request #1 is merged on GitHub; nothing was merged.' });
 
     for (const request of fake.requests) {
@@ -450,6 +450,7 @@ test('GitLab status (SF-209): asks for diverged_commits_count and maps it to beh
     // behind 0 is said; without a pipeline, none.
     fake.behind = 0;
     fake.fail.push({ match: /^GET /, status: 200, body: { iid: 1, web_url: `${fake.url}/group/app/-/merge_requests/1`, state: 'opened', detailed_merge_status: 'mergeable', diverged_commits_count: 0 } });
+    // No head on GitLab (GHA-80).
     assert.deepEqual(await forge.status(1), { number: 1, url: `${fake.url}/group/app/-/merge_requests/1`, state: 'open', draft: false, mergeable: true, behind: 0 });
     // A count that is no whole number from 0 is left out.
     fake.fail.push({ match: /^GET /, status: 200, body: { iid: 1, web_url: `${fake.url}/group/app/-/merge_requests/1`, state: 'opened', detailed_merge_status: 'mergeable', diverged_commits_count: -1 } });
@@ -467,7 +468,15 @@ test('GitHub status (SF-209): behind from the compare of the base with the head,
     fake.mrs.push(opened(1, 'T-1-demo', 'release/2.0'));
     fake.behind = 4;
     // No check run: no pipeline, no checks.
-    const base = { number: 1, url: 'https://github.com/acme/app/pull/1', state: 'open', draft: false, mergeable: true };
+    // head (GHA-80): GitHub's head.sha.
+    const base = { number: 1, url: 'https://github.com/acme/app/pull/1', state: 'open', draft: false, mergeable: true, head: 'd'.repeat(40) };
+    assert.deepEqual(await forge.status(1), { ...base, behind: 4 });
+    fake.mrs[0]!.head = 'f'.repeat(64);
+    assert.equal((await forge.status(1)).head, 'f'.repeat(64));
+    fake.mrs[0]!.head = 'not-a-commit';
+    assert.equal((await forge.status(1)).head, undefined);
+    delete fake.mrs[0]!.head;
+    fake.requests.length = 0;
     assert.deepEqual(await forge.status(1), { ...base, behind: 4 });
     assert.deepEqual(fake.requests.map((r) => `${r.method} ${r.path}`), [
       'GET /repos/acme/app/pulls/1', `GET /repos/acme/app/commits/${'d'.repeat(40)}/check-runs?per_page=100`, `GET /repos/acme/app/compare/release/2.0...${'d'.repeat(40)}`,

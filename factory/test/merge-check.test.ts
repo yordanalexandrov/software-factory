@@ -425,6 +425,8 @@ async function mergeWorld(name: string, command: string | undefined): Promise<Me
   fake.mrs.push({
     number: 1, branch: BRANCH, base: 'main', title: 'feat(T-1): Change the README', body: 'Body.', state: 'open', draft: false,
     mergeable: true, mergeableState: 'clean', detailed: 'mergeable', merge_commit: null,
+    // GitHub's head: the branch on origin (the fake refuses a merge whose sha is another, GHA-80).
+    head: originHead(w),
   });
   await mkdir(join(w.worktreeRoot, 'app'), { recursive: true });
   const config: Config = {
@@ -603,6 +605,19 @@ test('without a test command sf mr merge merges as before: no check, no event, n
     assert.deepEqual(puts(w), [{ merge_method: 'merge' }]);
     assert.deepEqual(await checkedEvents(w), []);
     assert.equal(await readFile(join(w.env.home, 'fake-bwrap.log'), 'utf8').catch(() => 'none'), 'none');
+  } finally {
+    await w.fake.close();
+  }
+});
+
+test('GHA-80: sf mr merge still refuses a shipping job with its own words (the admit parameter defaults to checkMergeable); nothing is merged', async () => {
+  const w = await mergeWorld('mc-merge-shipping', undefined);
+  try {
+    await w.execution.jobs.write({ ...w.job, state: 'shipping' });
+    assert.deepEqual(await refusal(w.execution.mergeMergeRequest('app', 'T-1')), {
+      code: 'invalid_state', message: 'sf mr merge needs a pushed job with a merge request (sf mr create opens one); the job is shipping.',
+    });
+    assert.deepEqual(puts(w), []);
   } finally {
     await w.fake.close();
   }

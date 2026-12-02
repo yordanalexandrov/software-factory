@@ -744,7 +744,9 @@ relative one is one warning at start, and the dashboard then shows none.
 | `SF_NOTIFY_ITERATIONS` | off | `on` also notifies `awaiting_review` (each published iteration). |
 | `SF_NTFY_URL` | unset | Full ntfy topic URL, e.g. `https://ntfy.sh/<topic>`; unset disables ntfy. |
 | `SF_NTFY_TOKEN` | unset | Sent as `Authorization: Bearer <token>` to a server that needs it. |
-| `SF_GITHUB_TOKEN` | unset | The GitHub token of the merge request actions (SF-048): a fine-grained token on the repository with Pull requests read and write, Contents read and write (write for `sf mr merge` and the deletion of the merged branch), Checks read for `sf mr status`; for a workspace with `task_source` (section Workspace registry), also Metadata read (the repository's default branch, a collaborator's permission) and Issues read and write (the issues and their blockers; the labels and comments of the issue feedback, section Workspace registry, GitHub feedback). Sent only as `Authorization: Bearer <token>` to `https://api.github.com`. Unset turns the actions off for workspaces on `github.com`, saying so. |
+| `SF_GITHUB_TOKEN` | unset | The GitHub token of the merge request actions (SF-048): a fine-grained token on the repository with Pull requests read and write, Contents read and write (write for `sf mr merge` and the deletion of the merged branch), Checks read for `sf mr status`; for a workspace with `auto_ship`, also Checks read, Commit statuses read and Administration read (the CI of the pushed commit and the base's required checks, GHA-80; a token without Administration read stops the CI wait with `ci_unknown`), and Actions read for the failed checks' logs; for a workspace with `task_source` (section Workspace registry), also Metadata read (the repository's default branch, a collaborator's permission) and Issues read and write (the issues and their blockers; the labels and comments of the issue feedback, section Workspace registry, GitHub feedback). Sent only as `Authorization: Bearer <token>` to `https://api.github.com`. Unset turns the actions off for workspaces on `github.com`, saying so. |
+| `SF_CI_DEADLINE_MIN` | `60` | Auto-ship (GHA-80): minutes the CI wait gives the checks of the pushed commit to end, or to be read, before the job stops with `ci_unknown` (or `ci_missing`); a positive integer. |
+| `SF_CI_APPEAR_MIN` | `5` | Auto-ship (GHA-80): minutes the CI wait gives a first check to appear before a commit without any is merged (`"ci": "none"`) or stops the job with `ci_missing`; a positive integer, at most `SF_CI_DEADLINE_MIN` (else `invalid_config` naming both). |
 | `SF_GITLAB_TOKEN` | unset | The GitLab token (scope `api`) of the merge request actions, sent only as `Authorization: Bearer <token>` to the GitLab API of `gitlab.com` or of the host of `SF_GITLAB_URL`, never to another host. A read-only token (`read_api`) is enough for `sf mr status` (Refresh MR status, which also finds a merge request you opened yourself), `sf mr list` and `sf mr comments`; Create merge request and Merge need `api`. Unset turns the actions off for GitLab workspaces. |
 | `SF_GITLAB_URL` | unset (`https://gitlab.com/api/v4` for `gitlab.com`) | Required for a self-hosted GitLab: its API base, such as `https://git.example.com/api/v4` (`http` only on loopback, so the token never travels in cleartext: any other `http` URL is refused at start). Without it, a host other than `github.com` and `gitlab.com` is refused (`mr_host_unsupported`, naming the URL to set). Set, the GitLab token goes to this URL only, and only for workspaces whose origin is on its host name; other hosts, `gitlab.com` included, are refused (`mr_host_unsupported`). |
 | `SF_GITHUB_API` | `https://api.github.com` | Tests only: the fake GitHub on loopback (`127.0.0.1`, `localhost` or `[::1]`); any other host is refused at start. |
@@ -1111,7 +1113,9 @@ a new `sf serve` and an old runner.
 ## State format version
 
 The state directory holds `state-version` (SF-101, `src/state-version.ts`), a whole number: the
-format of the state files the factory last wrote. This release writes `13`. `sf serve` and every
+format of the state files the factory last wrote. This release writes `14` (GHA-80's step 13 → 14:
+the registry may hold a workspace's `ci`, `ship.json` may hold `ci` and `merge`, and a job's events
+the type `ship_ci`, which an older factory's strict schemas refuse; the migration rewrites nothing). `sf serve` and every
 runner (`sf run`) read it at start: a missing file gets the current version; an equal one goes on;
 a lower one runs the migrations from it to the current one in order (`MIGRATIONS`), then
 writes the new number; a higher one refuses to start with `state_too_new` ("the state
@@ -4042,6 +4046,39 @@ them:
   whose text says new issues, else analysis details, else `null`); `null` for a passed gate with no
   new issue or without a SonarQube comment.
 
+### The CI of a commit
+
+The auto-ship path's CI gate (GHA-80, section [Auto-ship](#auto-ship)) reads the CI of one commit
+on GitHub (`src/forge-ci.ts`): every request a `GET` with `SF_GITHUB_TOKEN`, through the same
+client, token rules and refusals as above; nothing is written. A GitLab origin is
+`mr_host_unsupported`.
+
+- **Check runs**: `GET /repos/:owner/:repo/commits/<sha>/check-runs?filter=latest&per_page=100`,
+  page after page until a page holds fewer than 100 runs, so none is dropped; each run's id, name,
+  status, conclusion, app and page.
+- **Statuses**: every page of `GET /repos/:owner/:repo/commits/<sha>/statuses`, the newest entry
+  per context only.
+- **Required checks** of the base: the union, by name, of the branch protection's
+  `GET .../branches/<base>/protection/required_status_checks` (`contexts` and `checks[].context`)
+  and the rulesets' `GET .../rules/branches/<base>` (rules of type `required_status_checks`). A 404
+  whose message says "Branch not protected" or "Required status checks not enabled" means none from
+  protection; any other answer that is not 200 (a bare 404 of a token without Administration read,
+  a 403) is an error. Names are matched; the app is not.
+
+The verdict (`src/ci-gate.ts`): a run is passed when it completed with `success`, `neutral` or
+`skipped`, failed when it completed with any other conclusion, else pending; a status `success` is
+passed, `failure` or `error` failed, `pending` pending. The commit's CI is:
+
+| State | When |
+| --- | --- |
+| `none` | no run, no status and nothing required |
+| `pending` | a check is pending, or a required name has no run and no status (a failure beside a pending check stays pending, so one fix round sees every failure) |
+| `failed` | every check ended, nothing required is missing, and one failed |
+| `passed` | every check ended well and every required one reported |
+
+A read that fails makes that poll's state `unknown`. Only `passed` merges (and `none` with
+`"ci": "none"`); see the Auto-ship section for the deadlines.
+
 ## Guard
 
 The guard (SF-122, `src/guard.ts`) keeps text out of what the factory publishes: one scan, two
@@ -5056,6 +5093,14 @@ words of each row, keyed by `stop_code`:
 | `worktree_remove_failed` | error | Worktree not removed | Tell it to go on |
 | `mr_push_failed` | error | Push failed | Push again |
 | `mr_push_protected` | error | Push refused | Open the job |
+| `ci_missing` | error | No CI | Open the job |
+| `ci_unknown` | error | CI unknown | Open the job |
+| `ci_failed` | error | CI failed | Open the job |
+| `ship_head_moved` | error | Branch moved | Open the job |
+| `ship_pr_closed` | error | PR closed | Open the job |
+| `ship_base_moved` | error | Base moved | Open the job |
+| `ship_check_failed` | error | Merge check failed | Open the job |
+| `ship_merge_refused` | error | Merge refused | Open the job |
 | any other code | error | Stopped | Open the job |
 
 N is the number of findings or suggestions the job waits on (`stop` of `api/jobs`); the card's
@@ -5098,6 +5143,7 @@ confirmation where it has one; *Tell it to go on* is a message, "Go on." when th
 | `worktree_remove_failed` | the worktree's path | Tell it to go on, Abort… |
 | `mr_push_failed` | the whole message | Push again (Approve, its confirmation), Abort… |
 | `mr_push_protected` | nothing | the Merge request screen (rename the branch, change the base, SF-080), then Approve; Abort… |
+| `ci_missing`, `ci_unknown`, `ci_failed`, `ship_head_moved`, `ship_pr_closed`, `ship_base_moved`, `ship_check_failed`, `ship_merge_refused` | the whole message (the SHA, the minutes waited and the checks seen; or GitHub's words) | Retry (the auto-ship path's own: back to `shipping` at its step, GHA-80), Abort… |
 | any other code | the whole message | Send, Abort… |
 
 A settled finding shows its decision ("Accepted risk", "Must fix") instead of the buttons. The
@@ -7262,10 +7308,14 @@ label makes the file invalid (`registry_invalid`, naming the path). The file kee
 comments the factory writes on an issue are below ([GitHub feedback](#github-feedback)). Edit the file to set it (the Edit keeps it); it is read at each use. An older factory
 refuses a registry with the key as invalid. The optional `auto_ship` (GHA-70: `true` or `false`,
 absent is `false`, any other value makes the file invalid) ships a Clean job without you: `sf serve`
-pushes its branch, opens its pull request and waits for a person to merge it (section
+pushes its branch, opens its pull request, waits for its CI and merges it (section
 [Auto-ship](#auto-ship)). It needs the GitHub task source: `auto_ship: true` on a workspace without
 `task_source` makes the file invalid (`registry_invalid`, naming the workspace and saying auto-ship
-needs the GitHub task source). The optional `simplify` (GHA-70: `"offer"` or `"decline"`, any
+needs the GitHub task source). The optional `ci` (GHA-80: only `"none"`, any other value makes the
+file invalid) lets the CI wait merge a pushed commit no check reported on after
+`SF_CI_APPEAR_MIN`; absent, such a commit stops the job with `ci_missing`. It needs `auto_ship`:
+`"ci": "none"` without `"auto_ship": true` is refused at load with `invalid_config`
+(`"ci": "none" needs "auto_ship": true`). The optional `simplify` (GHA-70: `"offer"` or `"decline"`, any
 other value makes the file invalid) decides what becomes of the simplification pass's suggestions:
 `offer` stops the job for you (`simplify_offered`), `decline` lists them on the Merge request
 screen and goes on to MR preparation by itself. Absent, it is `decline` in a workspace with
@@ -7276,7 +7326,7 @@ The optional `description`, `app` and `digest: {track, my_work}`, and the top-le
 settings, are the morning digest's (SF-103, section Morning digest); the optional top-level
 `explain: {on, language, model}` is the stop explanations' (SF-106, section Stop explanations). The Workspaces drawer's Edit
 changes an existing workspace's path, description, app, hand-over, colour, label and digest switches (the
-name stays; `work_checkout`, `rules_skip`, `guard`, `test_command`, `last_review_skill`, `notify`, `auto_queue`, `auto_planner`, `issue_import`, `task_source`, `auto_ship` and `simplify` are kept): its body has every field, `""` removes the
+name stays; `work_checkout`, `rules_skip`, `guard`, `test_command`, `last_review_skill`, `notify`, `auto_queue`, `auto_planner`, `issue_import`, `task_source`, `auto_ship`, `ci` and `simplify` are kept): its body has every field, `""` removes the
 description, the app and the label, `"default"` the handoff, `"auto"` the color, and a body without
 `label` keeps the label; the path is checked as Add checks it, and a path change while the workspace has a live job is `workspace_busy`.
 
@@ -7381,8 +7431,9 @@ the source's cache, before the review starts. MR preparation's turns are not rea
 
 In a workspace with `"auto_ship": true` (GHA-70, section Workspace registry; only with the GitHub
 task source) a Clean job is published without you (`src/execution/ship-steps.ts`,
-`src/ship-state.ts`). **Merging stays yours**: the factory never merges the pull request here; it
-waits for a person to merge it on GitHub (a later CI gate will take that step).
+`src/ship-state.ts`). Once the pull request is open the factory waits for the CI of the commit it
+pushed and merges exactly that commit when the CI passed (GHA-80, `src/execution/ship-ci.ts`,
+`src/execution/ship-merge.ts`).
 
 - **Taking the path.** At the end of MR preparation, where a job would be handed over or wait in
   `ready_for_human_review`, a job of a workspace with `auto_ship` (as the registry says then) goes
@@ -7411,17 +7462,58 @@ waits for a person to merge it on GitHub (a later CI gate will take that step).
   `mr` is recorded (a `merge_request` event), the issue gets the in-review label and a comment with
   the link (GitHub feedback), and the worktree is removed as after approve's push. A failure stops
   the job with `ship_failed`.
-- **wait.** Every 2 minutes the pull request's state: open waits; merged moves the job to `pushed`
-  (action `shipped`) with `mr.state: merged` and its merge commit, and the issue's claim is
-  finished, so the next ticket may start; closed without a merge stops the job with `pr_closed`
-  (Restart or Abort). A failed read is logged and the next poll reads again.
+- **Waiting for CI (step `wait`).** Every 30 seconds, outside the operation lock (each write under
+  it, the job read again), the pull request first: merged by hand is recorded as the factory's own
+  merge (no merge call; the branch deleted, the job `pushed`); closed stops the job with
+  `ship_pr_closed`; a head that is not the commit the factory pushed (the pinned SHA) stops it with
+  `ship_head_moved`. Then the pinned SHA's check runs, statuses and the base's required checks
+  (section [The CI of a commit](#the-ci-of-a-commit)); a read that fails makes the poll `unknown`.
+  The decision: `passed` merges; `failed` stops with `ci_failed`, naming the failed checks; `none`
+  waits `SF_CI_APPEAR_MIN` (5 minutes) for a first check, then merges in a workspace with
+  `"ci": "none"` and stops with `ci_missing` in any other; `pending` or `unknown` waits until
+  `SF_CI_DEADLINE_MIN` (60 minutes), then stops with `ci_missing` when no check is present at all
+  (only required names missing), else `ci_unknown`. Both times count from `ci.waiting_since` in
+  `ship.json`, written once at the first poll of the SHA, so a restart keeps them. `ship.json`'s
+  `ci` holds the SHA, `waiting_since`, the state, when it changed, the last read error (at most 300
+  characters) and each check's name and state; it is written only when the state, the checks or
+  the error change, and each change of the state is one `ship_ci` event (iteration, SHA,
+  `ci_state`, how many checks are pending, passed, failed and required but missing).
+- **The merge.** The workspace's merge check runs first, as for `sf mr merge` (section MR
+  preparation; none without a `test_command`); a check whose tested head is not the pinned SHA is
+  refused with `ship_head_moved` and nothing is merged. Before the merge call `ship.json`'s `merge`
+  records `requested_at` and the SHA; then `PUT .../pulls/<n>/merge` with `sha` set to the pinned
+  SHA, so GitHub refuses (409) a branch that moved; after it `merged` and `merge_commit`; then the
+  branch is deleted on GitHub and `remote_branch` records `deleted`, `gone` or `kept` with the
+  reason (a failed deletion keeps the merge). The job's `mr` records `merged` and the merge commit
+  (a `merge_request` event `merged`), then the job moves to `pushed` (action `shipped`), the
+  issue's claim is finished and `ship.json` says `done`: the job leaves `shipping` only once the
+  merge is recorded. The refusals, each a stop:
+
+  | Code | When |
+  | --- | --- |
+  | `ship_base_moved` | the merge check conflicts, or GitHub refuses and says the pull request conflicts or is behind |
+  | `ship_check_failed` | the merge check's tests failed or timed out on the change merged into the base as it is now |
+  | `ship_head_moved` | the branch moved past the pinned SHA (the check's head, the pull request's head, or GitHub's 409) |
+  | `ship_pr_closed` | the pull request is closed without a merge |
+  | `ship_merge_refused` | GitHub refuses for any other reason (a required review, a rule), with its words; or the merge failed with a host or network error five polls in a row |
+
+  A host or network error of the merge is tried again at the next poll; a cancelled check
+  (`stop`, `sf reset`, abort) merges nothing.
 - **A restart of `sf serve`** drives every `shipping` job from its `ship.json`: a push reads the
   issue again and pushes the same commit again (nothing when it is already on origin), a pull
   request step finds the open one instead of opening a second (one the job already records is kept
-  and polled, whether it was closed or merged meanwhile), and the wait polls.
-- **The stops.** `ship_failed` (an error: Retry takes the step it stopped at on again, its last
-  error cleared; Abort) and `pr_closed` (a decision: Restart, Abort). Aborting a `shipping` job
-  leaves the pushed branch and the pull request as they are.
+  and polled, whether it was closed or merged meanwhile), and the wait polls with its deadlines.
+  With `merge.requested_at` recorded and no merge recorded, the pull request is read first: merged
+  is recorded and only the deletion runs; open at the pinned SHA is merged again (the `sha` makes
+  it safe); any other head is `ship_head_moved`. With the merge recorded and no `remote_branch`,
+  only the deletion runs. Nothing is merged twice.
+- **The stops.** `ship_failed`, and the CI gate's and the merge's `ci_missing`, `ci_unknown`,
+  `ci_failed`, `ship_head_moved`, `ship_pr_closed`, `ship_base_moved`, `ship_check_failed` and
+  `ship_merge_refused` are errors with Retry and Abort: Retry (`sf retry`, the dashboard's Retry;
+  never MR preparation) returns the job to `shipping` at the step `ship.json` recorded, its last
+  error cleared; at `wait` the CI wait starts anew (the `ci` record and a merge requested but not
+  done are dropped). `pr_closed` (a decision: Restart, Abort) is only a job's of an older factory.
+  Aborting a `shipping` job leaves the pushed branch and the pull request as they are.
 - **Limits.** A `shipping` job counts against its workspace's own `max_running` until its pull
   request is merged, never against the run queue's global limit.
 

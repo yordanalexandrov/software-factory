@@ -42,7 +42,7 @@ let forge: FakeForge;
 let proxy: { url: string; server: Server };
 
 // The pulls API (and what the forge reads beside it) goes to the fake forge, the rest to the fake GitHub.
-const FORGE_PATHS = new RegExp(`^/repos/${REPO}/(pulls|commits|compare|git/)`);
+const FORGE_PATHS = new RegExp(`^/repos/${REPO}/(pulls|commits|compare|git/|branches/|rules/)`);
 
 before(async () => {
   issues = await startFakeGithub(REPO);
@@ -78,6 +78,10 @@ function resetFakes(): void {
   forge.requests.length = 0;
   forge.mrs.length = 0;
   forge.fail.length = 0;
+  forge.head = 'd'.repeat(40);
+  delete forge.headOfBranch;
+  forge.checkRuns.length = 0;
+  forge.deleted.length = 0;
 }
 
 // A checkout with a bare origin, its origin URL on github.com, reached through a fake ssh that
@@ -90,6 +94,8 @@ async function githubCheckout(env: Env, name: string): Promise<{ repo: string; o
   await chmod(ssh, 0o755);
   await appendFile(join(env.home, '.gitconfig'), `[core]\n\tsshCommand = ${ssh}\n`);
   git(repo, 'remote', 'set-url', 'origin', `git@github.com:${REPO}.git`);
+  // GitHub's head of a pull request is its branch as origin has it (GHA-80's CI wait checks it).
+  forge.headOfBranch = (branch) => onOrigin(origin, branch);
   return { repo, origin };
 }
 
@@ -271,6 +277,8 @@ async function shipWorld(name: string, ship: (prepared: string) => Partial<ShipR
   await new ClaimStore(env.state).begin({ workspace: 'app', ticket: 'EL-12', issue: 12, fingerprint, jobCreatedAt: CREATED });
   await writeShip(jobs, 'app', 'EL-12', { step: 'push', status: 'pending', prepared_commit: prepared, pushed_sha: null, pr: null, started_at: CREATED, step_at: new Date().toISOString(), last_error: null, ...ship(prepared) });
   worlds.push(execution);
+  // GitHub's head of the pull request: the commit the factory pushes (GHA-80's CI wait merges only that one).
+  forge.head = prepared;
   return { env, repo, origin, worktree, execution, jobs, prepared, job };
 }
 
@@ -314,7 +322,7 @@ test('in-process: the pull request merged on the host moves the job to pushed wi
   assert.equal(forge.requests.some((request) => request.method === 'PUT'), false);
 });
 
-test('in-process: a pull request closed without its merge stops the job with pr_closed (Restart, Abort)', async () => {
+test('in-process: a pull request closed without its merge stops the job with ship_pr_closed (Retry, Abort)', async () => {
   const world = await shipWorld('ship-closed', (prepared) => ({ step: 'wait', pushed_sha: prepared, pr: { number: 1, url: `https://github.com/${REPO}/pull/1` } }), {
     job: { worktree: null, mr: { host: 'github', number: 1, url: `https://github.com/${REPO}/pull/1`, state: 'open' } },
   });
@@ -324,7 +332,7 @@ test('in-process: a pull request closed without its merge stops the job with pr_
   await world.execution.shipSettled('app', 'EL-12');
   const job = await stateOf(world);
   assert.equal(job.state, 'needs_human');
-  assert.equal(job.error!.code, 'pr_closed');
+  assert.equal(job.error!.code, 'ship_pr_closed');
   assert.equal(job.mr!.state, 'closed');
   assert.equal(await claimOf(world), 'active');
 });
@@ -409,7 +417,7 @@ test('in-process: a job without its frozen Task (source.json) is refused before 
   assert.equal(forge.mrs.length, 0);
 });
 
-test('in-process recovery: a pull request step cut off after its record keeps that pull request: closed meanwhile it stops with pr_closed, merged meanwhile the job is pushed; none is opened', async () => {
+test('in-process recovery: a pull request step cut off after its record keeps that pull request: closed meanwhile it stops with ship_pr_closed, merged meanwhile the job is pushed; none is opened', async () => {
   for (const [name, state] of [['ship-recorded-closed', 'closed'], ['ship-recorded-merged', 'merged']] as const) {
     const world = await shipWorld(name, (prepared) => ({ step: 'open_pr', status: 'started', pushed_sha: prepared }), {
       job: { mr: { host: 'github', number: 1, url: `https://github.com/${REPO}/pull/1`, state: 'open' } },
@@ -421,7 +429,7 @@ test('in-process recovery: a pull request step cut off after its record keeps th
     await world.execution.resumeShipping();
     await world.execution.shipSettled('app', 'EL-12');
     const job = await stateOf(world);
-    assert.deepEqual([job.state, job.error?.code, job.mr!.state], state === 'closed' ? ['needs_human', 'pr_closed', 'closed'] : ['pushed', undefined, 'merged'], name);
+    assert.deepEqual([job.state, job.error?.code, job.mr!.state], state === 'closed' ? ['needs_human', 'ship_pr_closed', 'closed'] : ['pushed', undefined, 'merged'], name);
     assert.equal(await claimOf(world), state === 'closed' ? 'active' : 'finished', name);
     assert.equal(job.worktree, null, name);
     assert.equal(forge.mrs.length, 1, name);

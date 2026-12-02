@@ -423,6 +423,11 @@ export function checkMergeable(job: Job, running: RunningReview | undefined): as
   }
 }
 
+// What admits a job to a merge, before the check and again before the merge itself: refuses with
+// a FactoryError, else the job has its merge request. checkMergeable for sf mr merge; the auto-ship
+// path's own for a shipping job (src/execution/ship-merge.ts).
+export type MergeAdmit = (job: Job, running: RunningReview | undefined) => asserts job is Job & { mr: JobMr };
+
 // The ports a merge with its check uses.
 export interface MergeCheckPorts {
   store: JobStorePort;
@@ -441,14 +446,18 @@ export class MergeChecks {
 
   // Merges the job's merge request: prepare (under the lock, before any check) and merge (under the
   // lock, given what prepare returned and the head the check tested, undefined without a check).
-  // Without a test command, both in one lock acquisition, as before the check existed.
-  async merge<P, T>(workspaceName: string, ticket: string, prepare: (job: Job & { mr: JobMr }) => Promise<P>, merge: (job: Job & { mr: JobMr }, prepared: P, head: string | undefined) => Promise<T>): Promise<T> {
+  // Without a test command, both in one lock acquisition, as before the check existed. admit
+  // refuses a job before the check and again before the merge (default: sf mr merge's checkMergeable).
+  async merge<P, T>(
+    workspaceName: string, ticket: string, prepare: (job: Job & { mr: JobMr }) => Promise<P>, merge: (job: Job & { mr: JobMr }, prepared: P, head: string | undefined) => Promise<T>,
+    admit: MergeAdmit = checkMergeable,
+  ): Promise<T> {
     const { store, locks, sessions, settings, stop } = this.#ports;
     const key = `${workspaceName}/${ticket}`;
     type Started = { checked: false; merged: T } | { checked: true; job: Job; workspace: Workspace; command: string; prepared: P; running: RunningReview };
     const started = await locks.locked(async (): Promise<Started> => {
       const job = await store.job(workspaceName, ticket);
-      checkMergeable(job, sessions.reviews.get(key));
+      admit(job, sessions.reviews.get(key));
       const workspace = await settings.resolve(workspaceName);
       const prepared = await prepare(job);
       if (workspace.testCommand === undefined) {
@@ -503,7 +512,7 @@ export class MergeChecks {
       if (current === undefined || current.created_at !== job.created_at) {
         throw cancelled();
       }
-      checkMergeable(current, undefined);
+      admit(current, undefined);
       return merge(current, prepared, outcome.check.runs.at(-1)!.head_commit);
     });
   }

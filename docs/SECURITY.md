@@ -17,9 +17,11 @@ After its fixes (SF-159, SF-161 to SF-166): 2026-11-10, `sf smoke` PASS on `main
 Before it: 2026-11-08, `sf smoke` PASS on `main` at aa1a9f1 (12 of 12 steps, every sandbox probe
 refused), and the factory's test command passed in a sandbox without network on `main` at c66ab78.
 Since then: 2026-12-02, GHA-70 (auto-ship after Clean) moved one line. A workspace that opts in
-with `auto_ship` now has its Clean jobs pushed and their pull requests opened without you; merging
-stays yours. What it checks first is under "Protected", what it leaves open under "Open". No audit
-has looked at it yet.
+with `auto_ship` now has its Clean jobs pushed and their pull requests opened without you. Then
+2026-12-02, GHA-80 (the CI gate and merge) moved another: in such a workspace the factory now also
+merges the pull request by itself once the CI of the commit it pushed passed, and deletes its branch.
+What it checks first is under "Protected", what it leaves open under "Open". No audit has looked at
+either yet.
 
 ## Protected
 
@@ -294,8 +296,19 @@ has looked at it yet.
 
   Then come the same checks as approve: the guard on exactly the commit that is pushed, the MR text
   as that commit's message, and the ticket it builds on merged. The pull request it opens closes the
-  issue (`Closes #<n>`). **The factory never merges it**: a person merges it on GitHub, and the
-  factory only reads its state.
+  issue (`Closes #<n>`).
+- **Auto-ship merges only the commit it pushed, and only after its CI passed.** The factory reads
+  the CI of exactly that commit with `GET` requests only (check runs, statuses, and the checks the
+  base branch requires by its protection and rulesets). It merges only when every check present
+  ended well and every required check reported; a pending check, a required check that never
+  reported, a failed check or a read that failed never merges: the job waits, then stops at
+  `SF_CI_DEADLINE_MIN`. A commit with no check at all is merged only in a workspace that says
+  `"ci": "none"` (which needs `auto_ship`); in any other it stops. A pull request whose branch moved
+  past that commit stops the job; the merge runs the workspace's merge check first, and the merge
+  call names the commit (GitHub refuses it when the branch moved). A pull request that conflicts
+  with its base or is behind it is not merged. After the merge, the factory deletes that pull
+  request's branch on GitHub. Each step is recorded before and after its call, so a restart of
+  `sf serve` neither merges twice nor deletes a branch of a job aborted or reset meanwhile.
 - **Checked on every update.** `sf smoke` runs the sandbox and gate probes. A probe that gets
   through fails the smoke.
 
@@ -327,13 +340,17 @@ has looked at it yet.
   and, after a merge it made, the deletion of that job's pushed branch on the host.
   That is why every change goes through a pull or merge request, and product repositories are
   never pushed without your go. The one exception is a workspace you set to `auto_ship`, next.
-- **With `auto_ship`, the factory publishes without you.** Once the reviewers say Clean, its
-  branch is pushed and the pull request is opened on GitHub, through your Git setup for `origin`
-  and `SF_GITHUB_TOKEN`, with no person reading the change first. What reaches GitHub is what the
-  reviewers and the guard passed; a finding they missed is published. The pull request still waits
-  for a person to merge it. Leave `auto_ship` off for a repository whose branches must not be
-  pushed before you have read them, such as a company repository. Aborting a shipping job leaves
-  its pushed branch and pull request as they are.
+- **With `auto_ship`, the factory publishes and merges without you.** Once the reviewers say
+  Clean, its branch is pushed and the pull request is opened on GitHub, through your Git setup for
+  `origin` and `SF_GITHUB_TOKEN`, with no person reading the change first; once its CI passed, the
+  pull request is merged into the base and its branch deleted, again with no person. What reaches
+  the base is what the reviewers, the guard and the repository's own CI passed; a finding they
+  missed is merged. A repository with weak or no CI is guarded only by the reviewers, and with
+  `"ci": "none"` by nothing more. The token needs Contents write (merge, branch deletion), and for
+  the CI reads Commit statuses read and Administration read (the branch protection). Leave
+  `auto_ship` off for a repository whose changes must not land before you have read them, such as
+  a company repository. Aborting a shipping job leaves its pushed branch and pull request as they
+  are, and a merge already done stays.
 - **The test command runs only where it is set.** The company workspaces have none yet, so their
   jobs reach the merge request without a test run.
 - **Outside the home directory** a sandboxed command still reads what the system lets any user

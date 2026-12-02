@@ -12,7 +12,7 @@ import { FactoryError } from './errors.js';
 
 export const STATE_VERSION_FILE = 'state-version';
 // The format this release reads and writes.
-export const STATE_VERSION = 13;
+export const STATE_VERSION = 14;
 
 // One step of the format: the state written at version from becomes the state of version from + 1.
 export interface Migration {
@@ -67,6 +67,10 @@ export const MIGRATIONS: readonly Migration[] = [
   // directory may hold ship.json, which older code never reads. A job without them never shipped,
   // so nothing is rewritten.
   { from: 12, run: async () => undefined },
+  // 13 → 14: the registry may hold a workspace's ci, ship.json may hold ci and merge (the auto-ship
+  // path's CI gate and merge), and the job's events the type ship_ci, which an older factory's strict
+  // schemas refuse. A ship.json without them never waited for CI, so nothing is rewritten.
+  { from: 13, run: async () => undefined },
 ];
 
 export interface StateVersionOptions {

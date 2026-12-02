@@ -3,7 +3,7 @@
 import { FactoryError } from '../errors.js';
 import { internalError } from '../http.js';
 import type { Job } from '../jobs.js';
-import { codesWith, storedCodesWithAction } from '../stops.js';
+import { codesWith, SHIP_STOP_CODES, storedCodesWithAction } from '../stops.js';
 
 // The codes of a job the gate handed to the user, which sf accept may take on to MR preparation
 // (src/stops.ts, the gate group).
@@ -23,8 +23,10 @@ const RETRY_ORDER: readonly string[] = [
   'fetch_failed', 'mr_serve_restarted', 'mr_interrupted', 'mr_commit_failed', 'mr_rebase_failed', 'mr_failed', 'guard_hit', 'guard_terms_invalid', 'guard_failed', 'tests_unavailable', 'builds_on_not_ready',
 ];
 const retryRank = (code: string): number => (RETRY_ORDER.includes(code) ? RETRY_ORDER.indexOf(code) : RETRY_ORDER.length);
-// ship_failed has a Retry of its own: the auto-ship path's step again (src/execution/ship-steps.ts).
-export const MR_RETRY_CODES: readonly string[] = storedCodesWithAction('retry').filter((code) => code !== 'ship_failed').sort((a, b) => retryRank(a) - retryRank(b));
+// ship_failed and the CI gate's and merge's stops (SHIP_STOP_CODES) have a Retry of their own: the
+// auto-ship path's step again (src/execution/ship-steps.ts).
+const SHIP_RETRY_CODES: readonly string[] = ['ship_failed', ...SHIP_STOP_CODES];
+export const MR_RETRY_CODES: readonly string[] = storedCodesWithAction('retry').filter((code) => !SHIP_RETRY_CODES.includes(code)).sort((a, b) => retryRank(a) - retryRank(b));
 
 // An error as an outcome's {code, message}; anything but a FactoryError is logged and kept generic.
 export function mrFailure(error: unknown): { code: string; message: string } {

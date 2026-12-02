@@ -123,6 +123,25 @@ export interface Config {
   // check of the Implementer, whose session it puts in dontAsk; undefined everywhere but
   // in sf smoke's own state (smokeProbeAllow).
   smokeProbeAllow: string | undefined;
+  // The auto-ship path's CI gate (src/execution/ship-ci.ts), in minutes: how long it waits for the
+  // checks of the pushed commit to end (SF_CI_DEADLINE_MIN), and for a first check to appear
+  // (SF_CI_APPEAR_MIN). A Config without them (the tests' literals) counts as the defaults.
+  ciDeadlineMin?: number;
+  ciAppearMin?: number;
+}
+
+// SF_CI_DEADLINE_MIN's and SF_CI_APPEAR_MIN's defaults, in minutes.
+export const DEFAULT_CI_DEADLINE_MIN = 60;
+export const DEFAULT_CI_APPEAR_MIN = 5;
+
+// The CI gate's two waits; an appear time past the deadline is invalid_config.
+function ciSettings(env: NodeJS.ProcessEnv): { ciDeadlineMin: number; ciAppearMin: number } {
+  const ciDeadlineMin = positiveInteger(env, 'SF_CI_DEADLINE_MIN', DEFAULT_CI_DEADLINE_MIN);
+  const ciAppearMin = positiveInteger(env, 'SF_CI_APPEAR_MIN', DEFAULT_CI_APPEAR_MIN);
+  if (ciAppearMin > ciDeadlineMin) {
+    throw new FactoryError('invalid_config', `SF_CI_APPEAR_MIN (${ciAppearMin}) must not be greater than SF_CI_DEADLINE_MIN (${ciDeadlineMin}).`);
+  }
+  return { ciDeadlineMin, ciAppearMin };
 }
 
 // The gate: on with its Codex executable, or off with why (missing: no executable was found).
@@ -609,6 +628,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     forge: forgeSettings(env),
     handoff: handoffSetting(env),
     smokeProbeAllow: smokeProbeAllow(env, stateDir(env)),
+    ...ciSettings(env),
   };
 }
 

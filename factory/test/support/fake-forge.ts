@@ -33,6 +33,8 @@ export interface FakeMr {
   // GitLab's has_conflicts, and its head pipeline's status and web_url (default: success, no URL).
   conflicts?: boolean;
   pipeline?: { status: string; web_url?: string };
+  // GitHub's head.sha (default: the fake's head); a merge whose sha is not it answers 409.
+  head?: string;
 }
 
 export interface FakeForge {
@@ -52,6 +54,18 @@ export interface FakeForge {
   // The branches deleted on the host, in order: a branch of a merge request in mrs is deleted once,
   // and a second deletion answers as the host does for a missing branch.
   deleted: string[];
+  // GitHub's CI (GHA-80): the head of a merge request without its own (default: HEAD_SHA); the check
+  // runs and statuses of a commit, by SHA, paged (a commit without runs here that is a merge
+  // request's head answers checkRuns); the base's branch protection (null or absent: 404 "Branch
+  // not protected"), and the rules of every branch (default: none).
+  head: string;
+  // The head of a merge request's branch as a real origin has it (a test with a bare origin); a
+  // branch it does not know (undefined) falls back to head.
+  headOfBranch?: (branch: string) => string | undefined;
+  runsBySha: Record<string, unknown[]>;
+  statusesBySha: Record<string, unknown[]>;
+  protection?: { contexts: string[]; checks: Array<{ context: string; app_id?: number | null }> } | null;
+  rulesets: unknown[];
   close(): Promise<void>;
 }
 
@@ -59,7 +73,11 @@ const MERGE_SHA = 'c'.repeat(40);
 const HEAD_SHA = 'd'.repeat(40);
 
 export async function startFakeForge(kind: 'github' | 'gitlab', repoPath: string): Promise<FakeForge> {
-  const fake: FakeForge = { url: '', requests: [], mrs: [], fail: [], checkRuns: [], behind: 0, lists: {}, deleted: [], close: async () => undefined };
+  const fake: FakeForge = {
+    url: '', requests: [], mrs: [], fail: [], checkRuns: [], behind: 0, lists: {}, deleted: [], head: HEAD_SHA, runsBySha: {}, statusesBySha: {}, rulesets: [],
+    close: async () => undefined,
+  };
+  const headOf = (mr: FakeMr): string => mr.head ?? fake.headOfBranch?.(mr.branch) ?? fake.head;
   const github = `/repos/${repoPath}`;
   const gitlab = `/api/v4/projects/${encodeURIComponent(repoPath)}`;
   const server: Server = createServer((req, res) => {
@@ -108,7 +126,7 @@ export async function startFakeForge(kind: 'github' | 'gitlab', repoPath: string
           number: mr.number, html_url: `https://github.com/${repoPath}/pull/${mr.number}`, state: mr.state === 'open' ? 'open' : 'closed',
           merged: mr.state === 'merged', merged_at: mergedAt(mr), draft: mr.draft,
           mergeable: mr.mergeable, mergeable_state: mr.mergeableState, merge_commit_sha: mr.merge_commit ?? 'e'.repeat(40),
-          head: { ref: mr.branch, sha: HEAD_SHA }, base: { ref: mr.base }, title: mr.title, body: mr.body,
+          head: { ref: mr.branch, sha: headOf(mr) }, base: { ref: mr.base }, title: mr.title, body: mr.body,
         });
         if (req.method === 'GET' && path === `${github}/pulls`) {
           const head = url.searchParams.get('head');
@@ -138,6 +156,10 @@ export async function startFakeForge(kind: 'github' | 'gitlab', repoPath: string
           return;
         }
         if (req.method === 'PUT' && mr !== undefined && one![2] === '/merge') {
+          if (mr.state === 'open' && input.sha !== undefined && input.sha !== headOf(mr)) {
+            send(409, { message: 'Head branch was modified. Review and try the merge again.' });
+            return;
+          }
           if (mr.state !== 'open' || mr.mergeableState !== 'clean') {
             send(405, { message: mr.mergeableState === 'blocked' ? 'Required status check "test" is failing.' : 'Pull Request is not mergeable' });
             return;
@@ -148,12 +170,34 @@ export async function startFakeForge(kind: 'github' | 'gitlab', repoPath: string
           send(200, { sha: MERGE_SHA, merged: true, message: 'Pull Request successfully merged' });
           return;
         }
-        if (req.method === 'GET' && path === `${github}/commits/${HEAD_SHA}/check-runs`) {
-          send(200, { total_count: fake.checkRuns.length, check_runs: fake.checkRuns });
+        const size = Number(url.searchParams.get('per_page') ?? 30);
+        const page = Number(url.searchParams.get('page') ?? 1);
+        const paged = (list: unknown[]): unknown[] => list.slice((page - 1) * size, page * size);
+        const commitRoute = new RegExp(`^${github}/commits/([0-9a-f]+)/(check-runs|statuses)$`).exec(path);
+        if (req.method === 'GET' && commitRoute !== null) {
+          const [, sha, what] = commitRoute as unknown as [string, string, string];
+          if (what === 'statuses') {
+            send(200, paged(fake.statusesBySha[sha] ?? []));
+            return;
+          }
+          const runs = fake.runsBySha[sha] ?? (fake.mrs.some((entry) => headOf(entry) === sha) || sha === fake.head ? fake.checkRuns : []);
+          send(200, { total_count: runs.length, check_runs: paged(runs) });
+          return;
+        }
+        if (req.method === 'GET' && new RegExp(`^${github}/branches/.+/protection/required_status_checks$`).test(path)) {
+          if (fake.protection === undefined || fake.protection === null) {
+            send(404, { message: 'Branch not protected', documentation_url: 'https://docs.github.com/rest/branches/branch-protection' });
+          } else {
+            send(200, { strict: false, contexts: fake.protection.contexts, checks: fake.protection.checks });
+          }
+          return;
+        }
+        if (req.method === 'GET' && path.startsWith(`${github}/rules/branches/`)) {
+          send(200, paged(fake.rulesets));
           return;
         }
         // GET .../compare/<base>...<head>: how many commits of the base the head lacks.
-        if (req.method === 'GET' && new RegExp(`^${github}/compare/.+\\.\\.\\.${HEAD_SHA}$`).test(path)) {
+        if (req.method === 'GET' && new RegExp(`^${github}/compare/.+\\.\\.\\.[0-9a-f]+$`).test(path)) {
           send(200, { status: fake.behind > 0 ? 'diverged' : 'ahead', ahead_by: 1, behind_by: fake.behind, total_commits: 1 });
           return;
         }
