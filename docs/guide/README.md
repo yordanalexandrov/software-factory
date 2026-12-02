@@ -48,6 +48,8 @@ Read the first four pages once, in order; the rest when you need them.
    coordinating session, with ChatGPT, in a team.
 10. [The trust model](trust-model.md): what each agent session can and cannot reach, what the
     factory does outside the sandbox, and the limits.
+11. [GitHub autopilot](github-autopilot.md): plan in GitHub issues and let the factory implement,
+    open the pull request, wait for CI and merge, without you; its stops, its restarts, its limits.
 
 ## I want to …
 
@@ -74,6 +76,8 @@ Read the first four pages once, in order; the rest when you need them.
 | fix "port in use", a lost dashboard URL or an expired login | [Operations: troubleshooting](operations.md#troubleshooting) |
 | set the factory up for colleagues | [Ways of working: a team](ways-of-working.md#5-a-team) |
 | know what an agent can read on my machine | [The trust model](trust-model.md) |
+| plan in GitHub issues and let the factory merge | [GitHub autopilot](github-autopilot.md) |
+| understand why an autopilot job stopped | [GitHub autopilot: when it stops for you](github-autopilot.md#when-it-stops-for-you) |
 
 ## The other documents
 

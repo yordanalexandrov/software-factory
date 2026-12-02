@@ -50,6 +50,12 @@ says where the dashboard shows a different label.
 At any point the job may **stop for you** (`needs_human`) with a code saying why: a question, a
 limit, a failure. [When a job stops](when-a-job-stops.md) lists them all.
 
+A workspace can also take its tickets from GitHub issues instead of Task files and, with
+`auto_ship`, skip steps 8 and 9: the factory pushes, opens the pull request, waits for CI on that
+commit and merges it by itself (the job's state is `shipping` meanwhile). The issue's title and
+body are the Task, discovery puts ready issues into the queue, and steps 3 and 5 to 7 stay as
+above. See [The GitHub autopilot](github-autopilot.md).
+
 ```
 plan ─► Task file ─► Task check ─► Start / queue ─► iteration ─► Codex gate (+ Claude review) ─► Clean
                                                        ▲                      │                      │
@@ -185,6 +191,7 @@ that waits for you do not count.
 | `paused` | You paused it; nothing runs; worktree, branch and session stay. | You | Resume (`sf resume [message]`), Restart… (`sf restart`), Abort… |
 | `waiting_limit` | A session hit the plan's usage limit; parked until the reset, holding its queue slot. Board label "Waiting for limits". | The queue at the reset, or you | Resume now (`sf resume`), Restart… (`sf restart`), Abort…; `sf say` and `sf pause` are refused |
 | `ready_for_human_review` | Clean, MR text written, one commit on the branch; not handed over (hand-over off or refused). Board: "Ready to push". | You | Hand over to my checkout (`sf handover`) first when the workspace's hand-over is on, else Review the MR and push (the Merge request screen); Ask for a change (the message box: Send is `sf say`, a further fix); More ▾: the other of those two, Approve without review… (`sf approve [--as-is]`), Create merge request (`sf mr create`), Refresh MR status (`sf mr status`), Discuss the result ↗; Abort… |
+| `shipping` | Only in a workspace with `auto_ship` ([GitHub autopilot](github-autopilot.md)): Clean, and the factory pushes the branch, opens the pull request, waits for the CI of the pushed commit and merges it, without you; a red CI or a moved base sends it back through a fix round. | The factory | Abort… (the branch and the pull request stay); its stops are `needs_human` with Retry |
 | `handed_over` | The branch is checked out in your checkout with the changes uncommitted. Board: "In your checkout on `<branch>`". | You | Approve… (`sf approve`), Ask for changes (`sf say`), I opened the MR myself (`sf handed-done`), Merged — archive (`sf handed-done --merged`), Take it back (`sf takeback`), Create merge request (`sf mr create`), Abort… (`sf abort`, without `--discard`) |
 | `pushed` | Done: the branch is on `origin` (pushed by the factory or by you), or you pressed Merged — archive on a handed-over job and its Archive step failed (press it again). Terminal. | You (the merge request) | Create merge request (`sf mr create`), Merge… (`sf mr merge`), Refresh MR status (`sf mr status`), Merged — archive (`sf handed-done --merged`: you merged it; the job is archived without the factory asking `origin`), Archive (`sf reset`). `sf serve` archives it by itself when its merge request is merged on the host or its commit is found on the base. |
 | `aborted` | Ended by you; the branch (and, without `--discard`, the worktree) stays. Terminal. | You | Restart… (`sf restart`), Archive (`sf reset`) |

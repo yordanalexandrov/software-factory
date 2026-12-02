@@ -278,6 +278,13 @@ The planner of a planning copy writes only its prototypes, with
 Write and Edit, which run outside its sandbox and which its settings hold to the workspace's
 prototypes folder.
 
+In a workspace with the [GitHub autopilot](github-autopilot.md) (`auto_ship`), `sf serve` also
+makes these calls by itself, as you, with no person in between: the push of the job's branch (and
+of each fix or base round on top), opening the pull request, the reads of its CI (check runs,
+statuses, the base's required checks), the fetch of a failed check's log (from the log host GitHub
+redirects to, without the token), the merge, the deletion of the pull request's branch, and the
+labels and comments on the workspace's own issues. None of them is open to an agent.
+
 No Git call of the factory runs the repository's hooks or its fsmonitor: every one starts in one
 place (`factory/src/git.ts`) with `-c core.hooksPath=/dev/null -c core.fsmonitor=false`, and no
 argument or environment variable switches that off. A hook such as a `pre-push`, or a
@@ -432,6 +439,10 @@ its pins in the factory without giving that page a way in:
   Task files in `.software-factory/`.
 - **LFS content is not scanned for secrets in a workspace without the guard flag.** The guard reads
   an LFS file's pointer; only a workspace with `"guard": true` refuses to push LFS files.
+- **Autonomous publishing.** A workspace with `auto_ship` pushes, opens and merges pull requests
+  without a person; what stands in for you and what stays open (labels by anyone with write access,
+  the issue text and the CI logs that the agents read, `"ci": "none"`, a branch without protection,
+  the token's reach) is in [Security: Autonomous publishing](../SECURITY.md#autonomous-publishing-github-autopilot).
 
 ## Checking it
 

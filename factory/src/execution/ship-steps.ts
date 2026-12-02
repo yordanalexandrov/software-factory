@@ -90,7 +90,8 @@ export class ShipPart {
   #stopped = false;
 
   // checks: the merge check's other ports, for the merge (src/execution/ship-merge.ts). pollMs: the
-  // tests' shorter poll, for both waits; without it SHIP_POLL_MS, and CI_POLL_MS for CI.
+  // tests' shorter poll, for both waits; without it SF_TEST_SHIP_POLL_MS (config.testShipPollMs, set
+  // only with a fake GitHub), else SHIP_POLL_MS, and CI_POLL_MS for CI.
   constructor(
     store: JobStorePort, locks: LockPort, runner: RunnerPort, notice: NoticePort, settings: SettingsPort, mr: ShipMr, checks: Pick<MergeCheckPorts, 'sessions' | 'stop'>,
     pollMs?: number,
@@ -101,7 +102,7 @@ export class ShipPart {
     this.#notice = notice;
     this.#settings = settings;
     this.#mr = mr;
-    this.#pollMs = pollMs ?? SHIP_POLL_MS;
+    this.#pollMs = pollMs ?? settings.config.testShipPollMs ?? SHIP_POLL_MS;
     const merge = new ShipMerge({ store, locks, settings, ...checks }, async (job) => this.#forge(job, await settings.resolve(job.workspace)));
     this.#round = new ShipRound(store, locks, runner, settings, (workspace, ticket) => join(settings.config.worktreeRoot, workspace, ticket));
     this.#base = new ShipBase(store, locks, settings, this.#round);
@@ -114,7 +115,7 @@ export class ShipPart {
         base: (job, pinned, trigger, failure) => this.#base.start(job, pinned, trigger, failure),
         redact: (workspace) => roundRedact(workspace, settings.config.stateDir),
       },
-    }, { pollMs: pollMs ?? CI_POLL_MS });
+    }, { pollMs: pollMs ?? settings.config.testShipPollMs ?? CI_POLL_MS });
   }
 
   // A shipping job's drive, in sf serve only: started unless one runs, which is woken from its wait

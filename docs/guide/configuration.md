@@ -263,8 +263,10 @@ output; the factory never moves it.
 ### Auto-ship
 
 In a workspace with `"auto_ship": true` the factory waits for the CI of the commit it pushed, then
-merges that commit. The token then also needs Commit statuses read and Administration read (the
-checks and the base's required checks); Actions read for the failed checks' logs.
+merges that commit. The token then also needs Issues read and write (the issues, their labels and
+comments), Commit statuses read and Administration read (the checks and the base's required
+checks), and Actions read (the failed checks' logs). How to turn the autopilot on, step by step:
+[The GitHub autopilot](github-autopilot.md).
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -279,6 +281,7 @@ at fake hosts or open test-only paths. The test suites set them themselves.
 | Key | Default | Allowed | Meaning | Example |
 | --- | --- | --- | --- | --- |
 | `SF_GITHUB_API` | `https://api.github.com` | an `http` or `https` URL without credentials, query or fragment, on loopback only (host `127.0.0.1`, `localhost` or `[::1]`); anything else is refused at start (`invalid_config`); empty means the default | The GitHub API base of the merge request actions, so the tests can use a fake GitHub on loopback; `SF_GITHUB_TOKEN` is then sent there. A trailing `/` is dropped. Read by `sf serve`, the job runners and `sf info`. | `SF_GITHUB_API=http://127.0.0.1:9123` |
+| `SF_TEST_SHIP_POLL_MS` | unset: the auto-ship path's own waits (2 minutes after the pull request opens, 30 seconds between CI polls) | a positive integer of milliseconds, at most 600000; honoured only while `SF_GITHUB_API` is set, else ignored and not checked; with it, any other value is refused at start (`invalid_config`) | A short poll of the auto-ship path, so the end-to-end tests against a fake GitHub run in seconds. Cannot change a real install: without `SF_GITHUB_API` (a loopback host) it does nothing. | `SF_GITHUB_API=http://127.0.0.1:9123 SF_TEST_SHIP_POLL_MS=100` |
 | `SF_TEST_HOOKS` | off | exactly `on` turns it on; any other value is off | `sf serve` also answers the socket commands `check` (a job's last Report and Patch), `fix` and `clean` (a reviewer's verdict without a review session), so the end-to-end tests drive the cycle step by step. No `sf` command sends them. It also allows `SF_TEST_TASK_CHECK_DELAY_MS`. | `SF_TEST_HOOKS=on` |
 | `SF_TEST_TASK_CHECK_DELAY_MS` | unset: the automatic Task check runs 60000 ms (60 s) after its last trigger | digits only (`0` and up), in milliseconds; read only when `SF_TEST_HOOKS=on` and the automatic checks are on; any other value is ignored | A shorter wait from the last trigger to the automatic Task check, for the tests. | `SF_TEST_HOOKS=on SF_TEST_TASK_CHECK_DELAY_MS=200` |
 | `SF_BROWSER_HEADED` | unset: headless | exactly `1` shows the window; any other value stays headless | Read by the browser tests (`factory/test/browser/support.ts`), not by the factory: Chromium opens with a visible window during `npm run test:browser`. | `SF_BROWSER_HEADED=1 npm run test:browser` |
@@ -332,7 +335,9 @@ In a workspace with a GitHub `task_source`, `sf serve` shows each job's state on
 one of three state labels (`agent:working`, `agent:needs-you`, `agent:in-review`, created in the
 repository on first use) and one comment per event, through the redaction and the guard. The
 `working`, `needs_you` and `in_review` keys of `task_source`'s `labels` rename them; see
-[GitHub feedback](../../factory/README.md#github-feedback) in the factory's README.
+[GitHub feedback](../../factory/README.md#github-feedback) in the factory's README. The autopilot's
+keys (`task_source`, `auto_ship`, `max_running`, `ci`, `simplify` and the label names) are
+described together, with an example entry, in [The GitHub autopilot](github-autopilot.md#turning-it-on).
 
 The top-level `digest` sets the morning digest; every key is optional:
 
