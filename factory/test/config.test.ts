@@ -114,6 +114,18 @@ test('SF_CI_DEADLINE_MIN and SF_CI_APPEAR_MIN (GHA-80): defaults 60 and 5; set v
   assert.throws(() => loadConfig({ ...base, SF_CI_DEADLINE_MIN: '30', SF_CI_APPEAR_MIN: '31' }), /SF_CI_APPEAR_MIN \(31\) must not be greater than SF_CI_DEADLINE_MIN \(30\)/);
 });
 
+test('SF_CI_MAX_ROUNDS (GHA-90): default 2; 0 and 10 read; 11 and a non-number are invalid_config', () => {
+  const base = { HOME: '/home/u', SF_STATE_DIR: '/tmp/sf-config-test-state' };
+  assert.equal(loadConfig(base).ciMaxRounds, 2);
+  assert.equal(loadConfig({ ...base, SF_CI_MAX_ROUNDS: '' }).ciMaxRounds, 2);
+  assert.equal(loadConfig({ ...base, SF_CI_MAX_ROUNDS: '0' }).ciMaxRounds, 0);
+  assert.equal(loadConfig({ ...base, SF_CI_MAX_ROUNDS: '10' }).ciMaxRounds, 10);
+  for (const value of ['11', 'x', '-1', '1.5']) {
+    assert.throws(() => loadConfig({ ...base, SF_CI_MAX_ROUNDS: value }), (error: unknown) => error instanceof FactoryError && error.code === 'invalid_config'
+      && error.message === `SF_CI_MAX_ROUNDS must be a whole number from 0 to 10, got "${value}".`, value);
+  }
+});
+
 test('SF_CLAUDE_REVIEW and SF_MAX_ITERATIONS (SF-131): defaults ticket and 3; always is read; any other value is invalid_config', () => {
   const base = { HOME: '/home/u', SF_STATE_DIR: '/tmp/sf-config-test-state' };
   const defaults = loadConfig(base);

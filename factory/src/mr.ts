@@ -575,6 +575,83 @@ export async function continueRebase(
   return undefined;
 }
 
+// How the merge of a moved base into a shipped branch ended: the merge commit; conflicts in
+// files (the merge left in progress for the conflict turn); or a failure, after which the merge was
+// aborted.
+export type BaseMerge =
+  | { kind: 'merged'; commit: string }
+  | { kind: 'conflict'; files: string[] }
+  | { kind: 'failed'; failure: MrFailure };
+
+// True while a merge is in progress in the worktree (MERGE_HEAD).
+export async function mergeInProgress(cwd: string): Promise<boolean> {
+  return exists(join(await gitDir(cwd), 'MERGE_HEAD'));
+}
+
+// The commit a merge in progress merges in; undefined without one.
+export async function mergeHead(cwd: string): Promise<string | undefined> {
+  const result = await gitText(cwd, ['rev-parse', '--verify', '--quiet', 'MERGE_HEAD']);
+  return result.ok && /^[0-9a-f]{40,64}$/.test(result.text) ? result.text : undefined;
+}
+
+// Aborts a merge in progress; true when there was one.
+export async function abortMerge(cwd: string): Promise<boolean> {
+  if (!(await mergeInProgress(cwd))) {
+    return false;
+  }
+  await factoryGitOk(cwd, ['merge', '--abort']);
+  return true;
+}
+
+// The base commit merged into the branch checked out in cwd with a merge commit
+// (`git merge --no-ff --no-edit -m <message>`): through the factory's Git as the Clean commit (no
+// hook, the user's identity and signing), never a rebase. A conflict leaves the merge in progress;
+// any other failure aborts it.
+export async function mergeBase(cwd: string, baseCommit: string, message: string): Promise<BaseMerge> {
+  const args = ['merge', '--no-ff', '--no-edit', '-m', message, baseCommit];
+  const merged = await factoryGit(cwd, args);
+  if (merged.code === 0) {
+    return { kind: 'merged', commit: (await factoryGitOk(cwd, ['rev-parse', '--verify', 'HEAD'])).trim() };
+  }
+  const files = merged.code === null || !(await mergeInProgress(cwd)) ? [] : await unmergedPaths(cwd).catch(() => []);
+  if (files.length > 0) {
+    return { kind: 'conflict', files };
+  }
+  await abortMerge(cwd).catch(() => false);
+  return { kind: 'failed', failure: { code: 'ship_base_moved', message: `${gitFailure(args, merged)}.` } };
+}
+
+// After the conflict turn of a base merge: a file still holding a marker refuses (the merge stays
+// for the caller to abort); else every change of the worktree against HEAD and the conflicted files
+// is staged (as continueRebase stages them) and the merge commit is made with the merge's own
+// message. The merge commit, or the failure.
+export async function concludeMerge(cwd: string, files: string[]): Promise<{ ok: true; commit: string } | { ok: false; message: string }> {
+  const marked = await filesWithMarkers(cwd, files);
+  if (marked.length > 0) {
+    return { ok: false, message: `conflict markers are left in ${marked.join(', ')}` };
+  }
+  const changed = await commitPaths(cwd, 'HEAD');
+  for (const chunk of chunks([...new Set([...files, ...changed])].sort())) {
+    const present = new Set(nulList(await factoryGitOk(cwd, ['ls-files', '-z', '--cached', '--others', '--', ...chunk.map(literal)])));
+    const staged = chunk.filter((path) => present.has(path)).map(literal);
+    if (staged.length > 0) {
+      await factoryGitOk(cwd, ['add', '--all', '--', ...staged]);
+    }
+  }
+  const args = ['-c', 'core.editor=true', 'commit', '-q', '--no-edit'];
+  const committed = await factoryGit(cwd, args);
+  if (committed.code !== 0) {
+    return { ok: false, message: gitFailure(args, committed) };
+  }
+  return { ok: true, commit: (await factoryGitOk(cwd, ['rev-parse', '--verify', 'HEAD'])).trim() };
+}
+
+// The worktree at commit, its branch too: `reset --hard` and `clean -fd` (ignored files stay).
+export async function resetTo(cwd: string, commit: string): Promise<void> {
+  await factoryGitOk(cwd, ['reset', '-q', '--hard', commit]);
+  await factoryGitOk(cwd, ['clean', '-q', '-fd']);
+}
+
 // Nothing is pushed to main (or master) or to the job's base directly; every change reaches it
 // through a merge request (Handbook, Git rules).
 export const PROTECTED_BRANCHES: readonly string[] = ['main', 'master'];

@@ -505,6 +505,9 @@ with every iteration. The Context owner does not review.
   (and other files only as far as the merge needs them to build and pass), keeping the reviewed
   behaviour, and runs no Git command; the factory stages every change and the resolved change
   goes back to the reviewers before the push.
+- With auto-ship (a workspace's `auto_ship`), a fix after the pull request opened is a new commit
+  on top (`fix(<ticket>): ...`), and a base that moved is merged in with a merge commit: never a
+  rebase, an amend or a force push.
 - The factory pushes `origin <branch>` once its checks pass. Nobody else pushes, except the user,
   who may push a branch the factory handed over to their checkout. The user opens the merge
   request, or has the factory open it on GitHub or GitLab (`sf mr create`, the dashboard's Create

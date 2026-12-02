@@ -19,6 +19,8 @@ export interface CheckRun {
   conclusion: string | null;
   app_slug?: string;
   html_url?: string;
+  // The run's output as GitHub gives it (the Fix text of a failed run that is no Actions job).
+  output?: { title?: string; summary?: string; text?: string };
 }
 
 // The newest commit status of one context.
@@ -34,6 +36,9 @@ export interface CiReads {
   statuses(sha: string): Promise<CommitStatus[]>;
   // The names of the checks the base requires: branch protection's and the rulesets', by name.
   requiredChecks(base: string): Promise<string[]>;
+  // The address of an Actions job's log (GitHub's 302 to its log host), for src/ci-log.ts to fetch
+  // without the token.
+  logUrl(jobId: number): Promise<string>;
 }
 
 // GitHub's 404 words for a branch without required status checks: only these mean "none".
@@ -86,7 +91,12 @@ export function githubCiReads(client: HostClient, base: string): CiReads {
           }
           const app = str(asRecord(entry.app).slug);
           const url = str(entry.html_url);
-          runs.push({ id: entry.id, name, status, conclusion: str(entry.conclusion) ?? null, ...(app !== undefined ? { app_slug: app } : {}), ...(url !== undefined ? { html_url: url } : {}) });
+          const given = asRecord(entry.output);
+          const output = Object.fromEntries((['title', 'summary', 'text'] as const).flatMap((key) => (str(given[key]) !== undefined ? [[key, str(given[key])!]] : [])));
+          runs.push({
+            id: entry.id, name, status, conclusion: str(entry.conclusion) ?? null, ...(app !== undefined ? { app_slug: app } : {}), ...(url !== undefined ? { html_url: url } : {}),
+            ...(Object.keys(output).length > 0 ? { output } : {}),
+          });
         }
         if (batch.length < PAGE_SIZE) {
           return runs;
@@ -143,6 +153,12 @@ export function githubCiReads(client: HostClient, base: string): CiReads {
         }
       }
       return [...names];
+    },
+    logUrl(jobId) {
+      if (!Number.isSafeInteger(jobId) || jobId < 1) {
+        return Promise.reject(new FactoryError('invalid_request', 'A CI log read needs a job id.'));
+      }
+      return client.redirectTarget(`${base}/actions/jobs/${jobId}/logs`);
     },
   };
 }

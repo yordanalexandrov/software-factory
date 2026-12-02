@@ -46,6 +46,14 @@ export interface ControlMr {
   prepareMr(job: Job, sensitive: string[], options?: { onAccepted?: () => Promise<void>; retry?: boolean }): Promise<{ state: JobState; iteration: number; branch: string }>;
   retryMrInRunner(workspaceName: string, ticket: string): Promise<{ state: JobState; iteration: number; branch: string }>;
   settled(workspaceName: string, ticket: string): Promise<void>;
+  readonly ship: { conflictTurn(job: Job, merge: { files: string[]; baseRef: string; baseCommit: string }): Promise<{ state: JobState; iteration: number }> };
+}
+
+// A round's turn of the auto-ship path (ship_fix, ship_conflict) needs a shipping job.
+function checkShipTurn(job: Job): void {
+  if (job.state !== 'shipping') {
+    throw new FactoryError('invalid_state', `A round after the pull request needs a shipping job; the job is ${job.state}.`);
+  }
 }
 
 export interface ControlReviews {
@@ -628,6 +636,10 @@ export class ControlPart {
       case 'resume':
         this.#checkResume(job, request.message);
         break;
+      case 'ship_fix':
+      case 'ship_conflict':
+        checkShipTurn(job);
+        break;
     }
   }
 
@@ -670,6 +682,18 @@ export class ControlPart {
         }, workspace, ticket, request.choice));
       case 'resume':
         return this.#resumePaused(workspace, ticket, request.message);
+      case 'ship_fix':
+        return this.#locks.locked(async () => {
+          const job = await this.#store.job(workspace, ticket);
+          checkShipTurn(job);
+          return this.#peers.turns.fix(job, request.content, { fromShip: true, title: request.title });
+        });
+      case 'ship_conflict':
+        return this.#locks.locked(async () => {
+          const job = await this.#store.job(workspace, ticket);
+          checkShipTurn(job);
+          return this.#peers.mr.ship.conflictTurn(job, { files: request.files, baseRef: request.base_ref, baseCommit: request.base_commit });
+        });
     }
   }
 

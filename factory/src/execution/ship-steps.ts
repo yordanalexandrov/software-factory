@@ -21,7 +21,15 @@
 // the one the job records, closed or merged meanwhile), or polls with the deadlines it had. A Retry
 // of a ship_failed stop, or of a stop of the CI gate or the merge (SHIP_STOP_CODES), takes the step
 // it stopped at on again; at wait, the CI wait starts anew.
+// A round after the pull request opened (a red CI's fix, a moved base's merge: ship-round.ts,
+// ship-base.ts) comes back through push (its own commit on top of the pinned SHA: the guard, no MR
+// text check, a fast-forward; a push a restart cut off before its record is recorded from origin,
+// not pushed again), open_pr (the pull request found again) and wait (CI on the new SHA). A round
+// open at wait whose turn never started (a restart cut it off) is started again by the step.
+import { join } from 'node:path';
 import { pushedBranch } from '../continues.js';
+import { runGit } from '../git.js';
+import { hasRequests } from '../runner.js';
 import { FactoryError } from '../errors.js';
 import { type Forge, forgeFor } from '../forge.js';
 import { ciReadsFor } from '../forge-ci.js';
@@ -30,13 +38,15 @@ import { readJobSource } from '../job-source.js';
 import { type Job, type JobMr, type JobState, now } from '../jobs.js';
 import { originUrl, pushBranch } from '../mr.js';
 import type { Workspace } from '../registry.js';
-import { readShip, SHIP_FAILED, type ShipRecord, writeShip } from '../ship-state.js';
+import { openRound, readRoundContent, readShip, removeRoundContent, SHIP_FAILED, type ShipRecord, withOpenRound, writeShip } from '../ship-state.js';
 import { SHIP_STOP_CODES } from '../stops.js';
 import { removeWorktree } from '../worktree.js';
 import type { MrContent } from './dto.js';
 import type { JobStorePort, LockPort, NoticePort, RunnerPort, SettingsPort } from './ports.js';
 import { CI_POLL_MS, ShipCi } from './ship-ci.js';
 import { ShipMerge } from './ship-merge.js';
+import { ShipBase } from './ship-base.js';
+import { roundRedact, ShipRound } from './ship-round.js';
 import type { MergeCheckPorts } from '../merge-check.js';
 
 // How long the step after the pull request waits before the CI wait begins, and a failed issue read
@@ -49,14 +59,15 @@ export const ISSUE_READ_GIVE_UP_MS = 30 * 60_000;
 
 // What ShipPart calls of MrPart.
 export interface ShipMr {
-  checkPush(job: Job, workspace: Workspace, commit: string): Promise<void>;
+  checkPush(job: Job, workspace: Workspace, commit: string, options?: { round?: boolean }): Promise<void>;
   mrContent(job: Job): Promise<MrContent>;
   openMr(job: Job, forge: Forge, content: MrContent): Promise<JobMr & { reused: boolean }>;
 }
 
 // The step's outcome: go on after a wait (0: at once), the CI wait of the job (outside the lock),
+// the runner's reply to a round's turn the step queued (outside the lock; the drive ends after it),
 // or the drive ends.
-type Next = { after: number } | { ci: Job } | 'end';
+type Next = { after: number } | { ci: Job } | { settle: { job: Job; id: string } } | 'end';
 
 const errorText = (error: unknown): { code: string; message: string } => (error instanceof FactoryError
   ? { code: error.code, message: error.message }
@@ -71,6 +82,9 @@ export class ShipPart {
   readonly #mr: ShipMr;
   readonly #pollMs: number;
   readonly #ci: ShipCi;
+  // The rounds after the pull request opened (src/execution/ship-round.ts, ship-base.ts).
+  readonly #round: ShipRound;
+  readonly #base: ShipBase;
   // The drive of each job ("<workspace>/<ticket>") and the wake of its wait, while one runs.
   readonly #drives = new Map<string, { done: Promise<void>; wake: (() => void) | undefined }>();
   #stopped = false;
@@ -89,10 +103,17 @@ export class ShipPart {
     this.#mr = mr;
     this.#pollMs = pollMs ?? SHIP_POLL_MS;
     const merge = new ShipMerge({ store, locks, settings, ...checks }, async (job) => this.#forge(job, await settings.resolve(job.workspace)));
+    this.#round = new ShipRound(store, locks, runner, settings, (workspace, ticket) => join(settings.config.worktreeRoot, workspace, ticket));
+    this.#base = new ShipBase(store, locks, settings, this.#round);
     this.#ci = new ShipCi(store, locks, settings, {
       merge: (job) => merge.merge(job),
       forge: (job, workspace) => this.#forge(job, workspace),
       ciReads: async (workspace) => ciReadsFor(await originUrl(workspace.workCheckout), settings.config.forge),
+      rounds: {
+        ci: (job, pinned, content) => this.#round.start(job, pinned, content),
+        base: (job, pinned, trigger, failure) => this.#base.start(job, pinned, trigger, failure),
+        redact: (workspace) => roundRedact(workspace, settings.config.stateDir),
+      },
     }, { pollMs: pollMs ?? CI_POLL_MS });
   }
 
@@ -170,6 +191,10 @@ export class ShipPart {
         await this.#ci.run(next.ci, (ms) => this.#sleep(ms, drive));
         continue;
       }
+      if ('settle' in next) {
+        await this.#round.settle(next.settle.job, next.settle.id);
+        return;
+      }
       if (next.after > 0) {
         await new Promise<void>((resolve) => {
           const timer = setTimeout(() => {
@@ -231,10 +256,58 @@ export class ShipPart {
         if (ship.pr === null || job.mr === null) {
           return this.#stop(job, SHIP_FAILED, 'The job waits for a pull request it has no record of; abort the job, or restart it.');
         }
+        if (openRound(ship) !== undefined) {
+          return this.#resumeRound(job, ship);
+        }
         return { ci: job };
       case 'done':
         return 'end';
     }
+  }
+
+  // A round open while the job still ships at step wait: its turn was queued (the job's runner is
+  // taking it, or a request waits, for which a runner is started when none runs), or a restart cut
+  // it off before it was queued. Only the last starts
+  // it again: a CI round's fix turn from the content it left in the job directory (a content that is
+  // gone closes the round unpushed, and the CI wait reads CI again), a base round through
+  // ShipBase.resume. Under the lock.
+  async #resumeRound(job: Job, ship: ShipRecord): Promise<Next> {
+    const runners = this.#runner.serveRunners();
+    if ((await runners.owner(job.workspace, job.ticket)) !== undefined) {
+      return 'end';
+    }
+    if (await hasRequests(this.#store.jobs.dir(job.workspace, job.ticket))) {
+      // The turn's request waits, but no runner takes it (sf serve stopped before it started one,
+      // or the machine restarted): one is started for it; nothing is queued twice.
+      await runners.ensure(job.workspace, job.ticket);
+      return 'end';
+    }
+    const round = openRound(ship)!;
+    if (round.kind === 'base') {
+      const next = await this.#base.resume(job, ship);
+      return next === 'end' ? 'end' : 'queued' in next ? { settle: { job, id: next.queued } } : { after: 0 };
+    }
+    let content: string | undefined;
+    try {
+      content = await readRoundContent(this.#store.jobs, job.workspace, job.ticket);
+    } catch (error) {
+      return this.#stop(job, SHIP_FAILED, `CI round ${round.number} was cut off before its turn, and its Fix section could not be read: ${errorText(error).message}`);
+    }
+    if (content === undefined) {
+      await this.#write(job, withOpenRound(ship, (open) => ({ ...open, pushed_sha: open.from_sha })));
+      return { ci: job };
+    }
+    const id = await this.#round.launch(job, round.from_sha, { kind: 'ship_fix', content, title: 'CI' });
+    return id === undefined ? 'end' : { settle: { job, id } };
+  }
+
+  // The commit of the job's branch on origin (git ls-remote); undefined when it is not there or
+  // origin cannot be read (the push then runs, a fast-forward or a no-op).
+  async #onOrigin(job: Job, workspace: Workspace): Promise<string | undefined> {
+    const branch = pushedBranch(job);
+    const listed = await runGit(workspace.workCheckout, ['ls-remote', '--heads', 'origin', `refs/heads/${branch}`], 64 * 1024, 30_000);
+    const line = listed.code === 0 ? listed.stdout.toString('utf8').split('\n').find((entry) => entry.endsWith(`\trefs/heads/${branch}`)) : undefined;
+    return line?.split('\t')[0];
   }
 
   // The push step: every attempt (a started one after a restart too) reads the issue live first and
@@ -263,16 +336,29 @@ export class ShipPart {
     }
     await this.#write(job, { ...ship, status: 'started', step_at: now() });
     const commit = ship.prepared_commit;
+    // A round's commit goes on top of the pushed branch, a fast-forward (pushBranch never forces).
+    const round = openRound(ship);
     try {
-      await this.#mr.checkPush(job, workspace, commit);
-      const failure = await this.#locks.gitLocked(job.workspace, () => pushBranch(workspace.workCheckout, pushedBranch(job), job.base, commit));
-      if (failure !== undefined) {
-        throw new FactoryError(failure.code, failure.message);
+      // A round's push cut off before its record (origin's branch already at the commit) is recorded, not pushed again.
+      if (round === undefined || ship.status !== 'started' || (await this.#onOrigin(job, workspace)) !== commit) {
+        await this.#mr.checkPush(job, workspace, commit, { round: round !== undefined });
+        const failure = await this.#locks.gitLocked(job.workspace, () => pushBranch(workspace.workCheckout, pushedBranch(job), job.base, commit));
+        if (failure !== undefined) {
+          throw new FactoryError(failure.code, failure.message);
+        }
       }
     } catch (error) {
       return this.#stop(job, SHIP_FAILED, errorText(error).message);
     }
-    await this.#write(job, { ...ship, step: 'open_pr', status: 'pending', pushed_sha: commit, step_at: now(), last_error: null });
+    if (round === undefined) {
+      await this.#write(job, { ...ship, step: 'open_pr', status: 'pending', pushed_sha: commit, step_at: now(), last_error: null });
+    } else {
+      // The round is pushed: the CI wait starts anew on its commit (no CI record, no merge).
+      const { ci: _ci, merge: _merge, ...rest } = withOpenRound(ship, (open) => ({ ...open, pushed_sha: commit }));
+      await this.#write(job, { ...rest, step: 'open_pr', status: 'pending', pushed_sha: commit, step_at: now(), last_error: null });
+      await removeRoundContent(this.#store.jobs, job.workspace, job.ticket);
+      await this.#store.jobs.appendEvent(job.workspace, job.ticket, { ts: now(), iteration: job.iteration, type: 'handover', action: 'note', note: `${round.kind === 'ci' ? 'CI' : 'Base'} round ${round.number} pushed: ${pushedBranch(job)} at ${commit.slice(0, 12)}, on top of ${round.from_sha.slice(0, 12)}.` });
+    }
     console.log(`${job.workspace}/${job.ticket}: pushed ${pushedBranch(job)} at ${commit.slice(0, 12)}`);
     return { after: 0 };
   }

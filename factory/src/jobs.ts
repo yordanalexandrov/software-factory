@@ -87,7 +87,7 @@ export const JOB_ACTIONS = [
   // tests: the end of the run of the workspace's test command, a Tests Fix or a stop. mr_retry: the Retry's own stop when MR
   // preparation fails again before it began (retryMr). move: the move of a part onto its base, and its stop.
   'tests', 'mr_retry', 'ready', 'move', 'hand_over', 'take_back', 'push', 'pushed_by_user', 'marked_done', 'abort', 'pause', 'resume', 'park',
-  'limit_reset', 'fix', 'say', 'ask_for_changes', 'quick_fix', 'ship', 'shipped', // ship, shipped: auto-ship (src/execution/ship-steps.ts)
+  'limit_reset', 'fix', 'say', 'ask_for_changes', 'quick_fix', 'ship', 'shipped', 'ship_fix', 'ship_round', 'ship_conflict', // ship*: auto-ship (src/execution/ship-steps.ts, ship-round.ts)
 ] as const;
 export type JobAction = (typeof JOB_ACTIONS)[number];
 
@@ -149,7 +149,7 @@ export const JOB_TRANSITIONS: readonly JobTransition[] = Object.freeze([
   ...rows('say', ['awaiting_review', 'needs_human', 'ready_for_human_review', 'handed_over'], ['working']),
   ...rows('ask_for_changes', ['handed_over'], ['needs_human']),
   ...rows('quick_fix', ['ready_for_human_review', 'handed_over'], ['working']), // sf quickfix (src/quick-fix.ts)
-  ...rows('ship', ['preparing_mr', 'needs_human'], ['shipping']), ...rows('ship', ['shipping'], ['needs_human']), ...rows('shipped', ['shipping'], ['pushed']), // auto-ship (src/execution/ship-steps.ts)
+  ...rows('ship', ['preparing_mr', 'needs_human'], ['shipping']), ...rows('ship', ['shipping'], ['needs_human']), ...rows('shipped', ['shipping'], ['pushed']), ...rows('ship_fix', ['shipping'], ['working']), ...rows('ship_conflict', ['shipping'], ['working']), ...rows('ship_round', ['preparing_mr'], ['shipping', 'needs_human']), // auto-ship and its rounds after the pull request (src/execution/ship-steps.ts, ship-round.ts)
 ].map((row) => Object.freeze(row)));
 
 // Every refusal of checkTransition in this process; nothing clears it.

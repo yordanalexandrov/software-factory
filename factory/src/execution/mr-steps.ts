@@ -1,11 +1,10 @@
 // MR preparation and the push: Clean (markClean, the commit and rebase, the conflict turn and the
 // MR text turn), the Retry of a transient failure, approve (the push), the merge request on the Git
 // host and the Merge request screen (the MR text, the branch and the base the user edits); its test
-// step is TestStep (src/execution/test-step.ts).
+// step is TestStep (src/execution/test-step.ts), a round's after the pull request ShipMrSteps (src/execution/ship-mr.ts).
 import { createReadStream } from 'node:fs';
-import { type FileHandle, realpath } from 'node:fs/promises';
+import type { FileHandle } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
-import { resolve as resolvePath } from 'node:path';
 import { buildsOnPoint, buildsOnTarget, MOVE_STATES, notMerged, notMoved, notReadyAtPreparation, sitsOnPart } from '../builds-on.js';
 import { envFilePath, handoffOffNotice } from '../config.js';
 import { FactoryError } from '../errors.js';
@@ -39,7 +38,9 @@ import type { MrContent, MrInput, MrOutcome, MrSaved, MrStatusOutcome, MrView } 
 import { MrHostReads } from './mr-host.js';
 import { cutOffError, MR_RETRY_CODES, mrFailure } from './errors.js';
 import { markedGroups } from './prompts.js';
+import { hhmm, samePath } from './mr-helpers.js';
 import { exists, type FixOptions, type Live } from './shared.js';
+import { ShipMrSteps } from './ship-mr.js';
 import { TestStep } from './test-step.js';
 
 // The Merge request screen: the needs_human codes of a push that failed or was refused,
@@ -69,21 +70,6 @@ function isGuardError(error: unknown): error is FactoryError {
 // Whether the MR text is the user's: mr-factory.md exists and its message is not mr.md's.
 function editedText(factory: string | undefined, text: string | undefined): boolean {
   return factory !== undefined && text !== undefined && !sameMessage(mrMessage(factory), mrMessage(text));
-}
-
-// "10:05" of a timestamp, in the local time of sf serve.
-function hhmm(ts: string): string {
-  const date = new Date(ts);
-  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
-}
-
-// Whether two paths name the same directory (a worktree Git lists, the job's), symlinks resolved.
-async function samePath(a: string, b: string | null): Promise<boolean> {
-  if (b === null) {
-    return false;
-  }
-  const real = (path: string): Promise<string> => realpath(path).catch(() => resolvePath(path));
-  return (await real(a)) === (await real(b));
 }
 
 // What the MR text turn of a preparation is given (prepareMr).
@@ -151,6 +137,7 @@ export class MrPart {
   readonly #hostReads: MrHostReads;
   // MR preparation's test step (src/execution/test-step.ts).
   readonly #tests: TestStep;
+  readonly ship: ShipMrSteps; // the rounds after the pull request (src/execution/ship-mr.ts)
 
   constructor(store: JobStorePort, locks: LockPort, sessions: LivePort, runner: RunnerPort, notice: NoticePort, settings: SettingsPort, stop: StopPort, peers: MrPeers) {
     this.#store = store;
@@ -163,6 +150,7 @@ export class MrPart {
     this.#mergeChecks = new MergeChecks({ store, locks, sessions, settings, stop });
     this.#hostReads = new MrHostReads({ store, locks, settings, forge: (job) => this.#forge(job), event: (job, action) => this.#mrEvent(job, action) });
     this.#tests = new TestStep({ store, locks, sessions, runner, settings, stop, fix: (current, content, options) => this.#peers.turns.fix(current, content, options) });
+    this.ship = new ShipMrSteps({ store, locks, sessions, settings, tests: this.#tests, peers });
   }
 
   // The end of a turn of MR preparation (mark_clean). After the MR text turn: validate the text,
@@ -296,6 +284,7 @@ export class MrPart {
   // change is no longer the reviewed one: it goes back to review against the target, same worktree.
   // Also the end of a working turn (from #idle) after a stop left the rebase in progress.
   async conflictIdle(job: Job, live: Live, outcome: IdleOutcome): Promise<void> {
+    if (await this.ship.conflictIdle(job, live, outcome)) return; // a base merge's after the pull request (ship-mr.ts)
     const cwd = live.cwd;
     const files = live.mr?.conflicts ?? (await unmergedPaths(cwd));
     const targetRef = live.mr?.targetRef ?? job.base;
@@ -428,10 +417,10 @@ export class MrPart {
   }
 
   // The checks approve runs before the push of commit, for the auto-ship path's push
-  // (src/execution/ship-steps.ts): the ticket it builds on merged, the MR text commit's message, the guard on exactly commit.
-  async checkPush(job: Job, workspace: Workspace, commit: string): Promise<void> {
+  // (src/execution/ship-steps.ts): the ticket it builds on merged, the MR text commit's message (not a round's own commit), the guard on exactly commit.
+  async checkPush(job: Job, workspace: Workspace, commit: string, options: { round?: boolean } = {}): Promise<void> {
     await this.#checkBuildsOnMerged(job, workspace.workCheckout);
-    await this.#checkMrText(job, workspace, workspace.workCheckout, commit);
+    await (options.round === true ? undefined : this.#checkMrText(job, workspace, workspace.workCheckout, commit));
     await this.#checkGuard(job, workspace, commit);
   }
 
@@ -630,6 +619,9 @@ export class MrPart {
     if (guarded !== undefined) {
       return guarded;
     }
+    // A round after the pull request commits on top of the shipped branch instead (ship-mr.ts).
+    const round = await this.ship.prepare(job, workspace, onAccepted);
+    if (round !== undefined) return round;
     const target = await this.#locks.gitLocked(workspaceName, async () => {
       // A rebase left in progress when sf serve restarted during a conflict turn.
       await abortRebase(cwd);

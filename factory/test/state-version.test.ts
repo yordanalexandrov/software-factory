@@ -20,10 +20,10 @@ const versionIn = async (dir: string): Promise<string> => (await readFile(join(d
 test('a missing state-version gets the current version', async () => {
   const dir = await stateDir();
   try {
-    assert.equal(STATE_VERSION, 14);
+    assert.equal(STATE_VERSION, 15);
     const result = await checkStateVersion(dir);
-    assert.deepEqual(result, { found: undefined, version: 14, migrated: [] });
-    assert.equal(await versionIn(dir), '14');
+    assert.deepEqual(result, { found: undefined, version: 15, migrated: [] });
+    assert.equal(await versionIn(dir), '15');
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -109,52 +109,52 @@ test('the real migrations 1 → 2 (SF-131: claude_review in job.json), 2 → 3 (
     const pins = '{"version":1,"next":2,"pins":[{"id":1,"route":"","selector":"#buy","text":"Place order","rect":{"x":1,"y":2,"w":3,"h":4,"vw":1280,"vh":800},"note":"","url":"http://localhost:3000/orders?id=42","at":"2026-11-16T10:00:00.000Z","resolved":false}]}\n';
     await writeFile(join(dir, 'pins.json'), pins);
     await writeFile(join(dir, STATE_VERSION_FILE), '1\n');
-    assert.deepEqual(MIGRATIONS.map((migration) => migration.from), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
-    assert.deepEqual(await checkStateVersion(dir), { found: 1, version: 14, migrated: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13] });
-    assert.equal(await versionIn(dir), '14');
+    assert.deepEqual(MIGRATIONS.map((migration) => migration.from), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+    assert.deepEqual(await checkStateVersion(dir), { found: 1, version: 15, migrated: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14] });
+    assert.equal(await versionIn(dir), '15');
     assert.equal(await readFile(join(jobDir, 'job.json'), 'utf8'), job);
     assert.equal(await readFile(join(dir, 'queue.json'), 'utf8'), queue);
     assert.equal(await readFile(join(digestDir, '20261101T060000Z-scheduled.json'), 'utf8'), record);
     assert.equal(await readFile(join(dir, 'pins.json'), 'utf8'), pins);
     // From 3: the steps 3 → 4 to 11 → 12.
     await writeFile(join(dir, STATE_VERSION_FILE), '3\n');
-    assert.deepEqual(await checkStateVersion(dir), { found: 3, version: 14, migrated: [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13] });
+    assert.deepEqual(await checkStateVersion(dir), { found: 3, version: 15, migrated: [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14] });
     assert.equal(await readFile(join(digestDir, '20261101T060000Z-scheduled.json'), 'utf8'), record);
     // From 4: the steps 4 → 5 to 11 → 12.
     await writeFile(join(dir, STATE_VERSION_FILE), '4\n');
-    assert.deepEqual(await checkStateVersion(dir), { found: 4, version: 14, migrated: [4, 5, 6, 7, 8, 9, 10, 11, 12, 13] });
+    assert.deepEqual(await checkStateVersion(dir), { found: 4, version: 15, migrated: [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14] });
     assert.equal(await readFile(join(dir, 'queue.json'), 'utf8'), queue);
     // From 5: the steps 5 → 6 to 11 → 12.
     await writeFile(join(dir, STATE_VERSION_FILE), '5\n');
-    assert.deepEqual(await checkStateVersion(dir), { found: 5, version: 14, migrated: [5, 6, 7, 8, 9, 10, 11, 12, 13] });
+    assert.deepEqual(await checkStateVersion(dir), { found: 5, version: 15, migrated: [5, 6, 7, 8, 9, 10, 11, 12, 13, 14] });
     assert.equal(await readFile(join(jobDir, 'job.json'), 'utf8'), job);
     // From 6: the steps 6 → 7 to 11 → 12.
     await writeFile(join(dir, STATE_VERSION_FILE), '6\n');
-    assert.deepEqual(await checkStateVersion(dir), { found: 6, version: 14, migrated: [6, 7, 8, 9, 10, 11, 12, 13] });
+    assert.deepEqual(await checkStateVersion(dir), { found: 6, version: 15, migrated: [6, 7, 8, 9, 10, 11, 12, 13, 14] });
     assert.equal(await readFile(join(dir, 'pins.json'), 'utf8'), pins);
     // From 7: the steps 7 → 8 to 11 → 12.
     await writeFile(join(dir, STATE_VERSION_FILE), '7\n');
-    assert.deepEqual(await checkStateVersion(dir), { found: 7, version: 14, migrated: [7, 8, 9, 10, 11, 12, 13] });
+    assert.deepEqual(await checkStateVersion(dir), { found: 7, version: 15, migrated: [7, 8, 9, 10, 11, 12, 13, 14] });
     assert.equal(await readFile(join(jobDir, 'job.json'), 'utf8'), job);
     // From 8: the steps 8 → 9 to 11 → 12.
     await writeFile(join(dir, STATE_VERSION_FILE), '8\n');
-    assert.deepEqual(await checkStateVersion(dir), { found: 8, version: 14, migrated: [8, 9, 10, 11, 12, 13] });
+    assert.deepEqual(await checkStateVersion(dir), { found: 8, version: 15, migrated: [8, 9, 10, 11, 12, 13, 14] });
     assert.equal(await readFile(join(jobDir, 'job.json'), 'utf8'), job);
     // From 9: the steps 9 → 10 to 11 → 12.
     await writeFile(join(dir, STATE_VERSION_FILE), '9\n');
-    assert.deepEqual(await checkStateVersion(dir), { found: 9, version: 14, migrated: [9, 10, 11, 12, 13] });
+    assert.deepEqual(await checkStateVersion(dir), { found: 9, version: 15, migrated: [9, 10, 11, 12, 13, 14] });
     assert.equal(await readFile(join(jobDir, 'job.json'), 'utf8'), job);
     // From 10: the steps 10 → 11 and 11 → 12.
     await writeFile(join(dir, STATE_VERSION_FILE), '10\n');
-    assert.deepEqual(await checkStateVersion(dir), { found: 10, version: 14, migrated: [10, 11, 12, 13] });
+    assert.deepEqual(await checkStateVersion(dir), { found: 10, version: 15, migrated: [10, 11, 12, 13, 14] });
     assert.equal(await readFile(join(jobDir, 'job.json'), 'utf8'), job);
     // From 11 alone: the one step 11 → 12; a job directory with source.json is left as it is.
     const source = '{"version":1,"kind":"github-issues","ticket":"EL-1","issue":1,"fingerprint":"' + 'a'.repeat(64) + '","text":"x","fixes":[]}\n';
     await writeFile(join(jobDir, 'source.json'), source);
     const listed = (await readdir(dir, { recursive: true })).sort();
     await writeFile(join(dir, STATE_VERSION_FILE), '11\n');
-    assert.deepEqual(await checkStateVersion(dir), { found: 11, version: 14, migrated: [11, 12, 13] });
-    assert.equal(await versionIn(dir), '14');
+    assert.deepEqual(await checkStateVersion(dir), { found: 11, version: 15, migrated: [11, 12, 13, 14] });
+    assert.equal(await versionIn(dir), '15');
     assert.deepEqual((await readdir(dir, { recursive: true })).sort(), listed);
     assert.equal(await readFile(join(jobDir, 'job.json'), 'utf8'), job);
     assert.equal(await readFile(join(jobDir, 'source.json'), 'utf8'), source);
@@ -164,12 +164,24 @@ test('the real migrations 1 → 2 (SF-131: claude_review in job.json), 2 → 3 (
     await writeFile(join(jobDir, 'ship.json'), ship);
     const listedShip = (await readdir(dir, { recursive: true })).sort();
     await writeFile(join(dir, STATE_VERSION_FILE), '13\n');
-    assert.deepEqual(await checkStateVersion(dir), { found: 13, version: 14, migrated: [13] });
+    assert.deepEqual(await checkStateVersion(dir), { found: 13, version: 15, migrated: [13, 14] });
     assert.deepEqual((await readdir(dir, { recursive: true })).sort(), listedShip);
     assert.equal(await readFile(join(jobDir, 'ship.json'), 'utf8'), ship);
     assert.equal(await readFile(join(jobDir, 'job.json'), 'utf8'), job);
     // A version-14 state is too new for a factory of version 13.
     await assert.rejects(checkStateVersion(dir, { current: 13 }), { code: 'state_too_new' });
+    // From 14 alone: the one step 14 → 15; a ship.json with rounds and its round's content are left as they are.
+    const rounds = `{"step":"wait","rounds":[{"kind":"ci","number":1,"from_sha":"${'a'.repeat(40)}","started_at":"2026-12-01T10:00:00.000Z"}]}\n`;
+    await writeFile(join(jobDir, 'ship.json'), rounds);
+    await writeFile(join(jobDir, 'ship-round.md'), 'CI round 1 failed.\n');
+    const listedRounds = (await readdir(dir, { recursive: true })).sort();
+    await writeFile(join(dir, STATE_VERSION_FILE), '14\n');
+    assert.deepEqual(await checkStateVersion(dir), { found: 14, version: 15, migrated: [14] });
+    assert.deepEqual((await readdir(dir, { recursive: true })).sort(), listedRounds);
+    assert.equal(await readFile(join(jobDir, 'ship.json'), 'utf8'), rounds);
+    assert.equal(await readFile(join(jobDir, 'ship-round.md'), 'utf8'), 'CI round 1 failed.\n');
+    // A version-15 state is too new for a factory of version 14.
+    await assert.rejects(checkStateVersion(dir, { current: 14 }), { code: 'state_too_new' });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

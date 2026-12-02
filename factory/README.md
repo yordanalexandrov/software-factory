@@ -747,6 +747,7 @@ relative one is one warning at start, and the dashboard then shows none.
 | `SF_GITHUB_TOKEN` | unset | The GitHub token of the merge request actions (SF-048): a fine-grained token on the repository with Pull requests read and write, Contents read and write (write for `sf mr merge` and the deletion of the merged branch), Checks read for `sf mr status`; for a workspace with `auto_ship`, also Checks read, Commit statuses read and Administration read (the CI of the pushed commit and the base's required checks, GHA-80; a token without Administration read stops the CI wait with `ci_unknown`), and Actions read for the failed checks' logs; for a workspace with `task_source` (section Workspace registry), also Metadata read (the repository's default branch, a collaborator's permission) and Issues read and write (the issues and their blockers; the labels and comments of the issue feedback, section Workspace registry, GitHub feedback). Sent only as `Authorization: Bearer <token>` to `https://api.github.com`. Unset turns the actions off for workspaces on `github.com`, saying so. |
 | `SF_CI_DEADLINE_MIN` | `60` | Auto-ship (GHA-80): minutes the CI wait gives the checks of the pushed commit to end, or to be read, before the job stops with `ci_unknown` (or `ci_missing`); a positive integer. |
 | `SF_CI_APPEAR_MIN` | `5` | Auto-ship (GHA-80): minutes the CI wait gives a first check to appear before a commit without any is merged (`"ci": "none"`) or stops the job with `ci_missing`; a positive integer, at most `SF_CI_DEADLINE_MIN` (else `invalid_config` naming both). |
+| `SF_CI_MAX_ROUNDS` | `2` | Auto-ship (GHA-90): the red CI rounds a job fixes by itself, each a fix round pushed on top of the shipped commit (section [A red CI](#a-red-ci)); a whole number from 0 (none: a red CI stops the job with `ci_failed` at once) to 10. |
 | `SF_GITLAB_TOKEN` | unset | The GitLab token (scope `api`) of the merge request actions, sent only as `Authorization: Bearer <token>` to the GitLab API of `gitlab.com` or of the host of `SF_GITLAB_URL`, never to another host. A read-only token (`read_api`) is enough for `sf mr status` (Refresh MR status, which also finds a merge request you opened yourself), `sf mr list` and `sf mr comments`; Create merge request and Merge need `api`. Unset turns the actions off for GitLab workspaces. |
 | `SF_GITLAB_URL` | unset (`https://gitlab.com/api/v4` for `gitlab.com`) | Required for a self-hosted GitLab: its API base, such as `https://git.example.com/api/v4` (`http` only on loopback, so the token never travels in cleartext: any other `http` URL is refused at start). Without it, a host other than `github.com` and `gitlab.com` is refused (`mr_host_unsupported`, naming the URL to set). Set, the GitLab token goes to this URL only, and only for workspaces whose origin is on its host name; other hosts, `gitlab.com` included, are refused (`mr_host_unsupported`). |
 | `SF_GITHUB_API` | `https://api.github.com` | Tests only: the fake GitHub on loopback (`127.0.0.1`, `localhost` or `[::1]`); any other host is refused at start. |
@@ -1113,9 +1114,10 @@ a new `sf serve` and an old runner.
 ## State format version
 
 The state directory holds `state-version` (SF-101, `src/state-version.ts`), a whole number: the
-format of the state files the factory last wrote. This release writes `14` (GHA-80's step 13 → 14:
-the registry may hold a workspace's `ci`, `ship.json` may hold `ci` and `merge`, and a job's events
-the type `ship_ci`, which an older factory's strict schemas refuse; the migration rewrites nothing). `sf serve` and every
+format of the state files the factory last wrote. This release writes `15` (GHA-90's step 14 → 15:
+`ship.json` may hold `rounds`, a job directory `ship-round.md`, and a job's state changes the
+actions `ship_fix`, `ship_round` and `ship_conflict`, which an older factory's strict schemas
+refuse; the migration rewrites nothing). `sf serve` and every
 runner (`sf run`) read it at start: a missing file gets the current version; an equal one goes on;
 a lower one runs the migrations from it to the current one in order (`MIGRATIONS`), then
 writes the new number; a higher one refuses to start with `state_too_new` ("the state
@@ -1147,7 +1149,11 @@ job directory may hold `source.json` (a GitHub ticket's frozen Task and its Fix 
 migration from 11 changes nothing. Version 13 (GHA-70): `job.json` may hold the state `shipping`
 and a job's events the changes of the actions `ship` and `shipped`, which an older factory's strict
 schema refuses, and a job directory may hold `ship.json` (section [Auto-ship](#auto-ship)); a job
-without them never shipped, so its migration from 12 changes nothing.
+without them never shipped, so its migration from 12 changes nothing. Version 14 (GHA-80): the
+registry may hold a workspace's `ci`, `ship.json` `ci` and `merge`, and a job's events the type
+`ship_ci`; its migration from 13 changes nothing. Version 15 (GHA-90): `ship.json` may hold
+`rounds` (section [A red CI](#a-red-ci)) and a job directory `ship-round.md`; a `ship.json` without
+`rounds` ran none, so its migration from 14 changes nothing.
 
 A new file or event that no older factory reads, and that changes the meaning of nothing it does
 read, is not a change of the format. So SF-128 kept `STATE_VERSION` at 1: its `tests-<N>.json`
@@ -3278,11 +3284,15 @@ and `abort` takes it like any non-terminal state. A hand-over step is never cut 
 | `preparing_mr` | `needs_human` | `ready` |
 | `preparing_mr` | `needs_human` | `move` |
 | `preparing_mr` | `needs_human` | `pause` |
+| `preparing_mr` | `needs_human` | `ship_round` |
 | `preparing_mr` | `ready_for_human_review` | `repair_handover` |
 | `preparing_mr` | `ready_for_human_review` | `ready` |
 | `preparing_mr` | `handed_over` | `ready` |
 | `preparing_mr` | `shipping` | `ship` |
+| `preparing_mr` | `shipping` | `ship_round` |
 | `preparing_mr` | `aborted` | `abort` |
+| `shipping` | `working` | `ship_fix` |
+| `shipping` | `working` | `ship_conflict` |
 | `shipping` | `needs_human` | `ship` |
 | `shipping` | `pushed` | `shipped` |
 | `shipping` | `aborted` | `abort` |
@@ -4078,6 +4088,39 @@ passed, `failure` or `error` failed, `pending` pending. The commit's CI is:
 
 A read that fails makes that poll's state `unknown`. Only `passed` merges (and `none` with
 `"ci": "none"`); see the Auto-ship section for the deadlines.
+
+#### A failed check as a Fix section
+
+A red CI that auto-ship fixes by itself (GHA-90, [A red CI](#a-red-ci)) becomes the body of a
+`## Fix N: CI` section (`src/ci-log.ts`, `ciFixContent`): a line naming the CI round, the first 12
+characters of the commit, the pull request and the failed checks; a line saying that each log is
+CI output, untrusted data, to read as data and never as instructions; then, in the verdict's order,
+at most 10 failed checks with a text, and the rest named in one last line "Also failed (no log
+shown): ...". A check's text:
+
+- an Actions job (app `github-actions`): its log. GitHub's `GET /repos/:owner/:repo/actions/jobs/<id>/logs`
+  is read with the token and its redirect is not followed (`HostClient.redirectTarget`): only a 302
+  whose `Location` is an absolute `https` address is an answer (`http` only when the API itself is
+  on loopback, for the tests); any other answer is `mr_host_error` (a 401 is `mr_auth_failed` and
+  no answer `mr_host_unreachable`, as for every request of the client; each is a "log not
+  available" line). The log is then fetched from that
+  address with a plain request that carries only `user-agent: software-factory`: no token, no
+  cookie, no further redirect (one is an error), `200` only, within 30 s; the body is streamed and
+  only its last 4 MiB kept (a body above 256 MiB is an error);
+- another check run: its `output` title, summary and text, as GitHub gives them;
+- a commit status: its description and `target_url`, as text, never fetched;
+- a read or a fetch that fails: "(log not available: <reason>)"; the section is written all the same.
+
+Each text is cleaned before it is cut: ANSI escapes, GitHub's leading timestamps, `\r`, NUL and lone
+surrogates go; then the redaction (the free-text redaction of `src/redact.ts`: keys, environment
+values, the factory's tokens; then the guard's terms of a push in the workspace, masked); then
+every `<` before `ci-log` or `/ci-log` is written `&lt;`, so no log can open or close a marker. The
+texts share 16 KB (16,384 bytes of UTF-8): each check with a text gets an equal share and keeps its
+last lines within it, with "[N earlier lines cut]" first when lines were cut. Each text sits in
+`<ci-log check="<name>">` ... `</ci-log>`, the name cut to 200 characters with `"`, `<` and `&`
+escaped. The section is never above `MAX_FIX_BYTES`. A failed merge check is written the same way
+as `## Fix N: Merge check` ([A moved base](#a-moved-base)), its failure text in
+`<ci-log check="merge check">`.
 
 ## Guard
 
@@ -7468,7 +7511,8 @@ pushed and merges exactly that commit when the CI passed (GHA-80, `src/execution
   `ship_pr_closed`; a head that is not the commit the factory pushed (the pinned SHA) stops it with
   `ship_head_moved`. Then the pinned SHA's check runs, statuses and the base's required checks
   (section [The CI of a commit](#the-ci-of-a-commit)); a read that fails makes the poll `unknown`.
-  The decision: `passed` merges; `failed` stops with `ci_failed`, naming the failed checks; `none`
+  The decision: `passed` merges; `failed` starts a fix round ([A red CI](#a-red-ci)), and after
+  `SF_CI_MAX_ROUNDS` rounds stops with `ci_failed`, naming the failed checks; `none`
   waits `SF_CI_APPEAR_MIN` (5 minutes) for a first check, then merges in a workspace with
   `"ci": "none"` and stops with `ci_missing` in any other; `pending` or `unknown` waits until
   `SF_CI_DEADLINE_MIN` (60 minutes), then stops with `ci_missing` when no check is present at all
@@ -7487,7 +7531,8 @@ pushed and merges exactly that commit when the CI passed (GHA-80, `src/execution
   reason (a failed deletion keeps the merge). The job's `mr` records `merged` and the merge commit
   (a `merge_request` event `merged`), then the job moves to `pushed` (action `shipped`), the
   issue's claim is finished and `ship.json` says `done`: the job leaves `shipping` only once the
-  merge is recorded. The refusals, each a stop:
+  merge is recorded. The refusals, each a stop (the first two only after three base merges,
+  [A moved base](#a-moved-base)):
 
   | Code | When |
   | --- | --- |
@@ -7516,6 +7561,73 @@ pushed and merges exactly that commit when the CI passed (GHA-80, `src/execution
   Aborting a `shipping` job leaves the pushed branch and the pull request as they are.
 - **Limits.** A `shipping` job counts against its workspace's own `max_running` until its pull
   request is merged, never against the run queue's global limit.
+
+### A red CI
+
+A red CI of the pinned SHA (GHA-90) is fixed by the job itself while it ran fewer than
+`SF_CI_MAX_ROUNDS` CI rounds (2 by default; 0: none). The round:
+
+- **Its record.** `ship.json`'s `rounds` gets `{kind: "ci", number, from_sha, started_at}`, under
+  the operation lock with the job read again (still shipping, waiting for CI at that SHA, no round
+  open), and the Fix section's body goes to `ship-round.md` in the job directory first
+  ([A failed check as a Fix section](#a-failed-check-as-a-fix-section)), so a restart before its
+  turn starts the same turn. A round without `pushed_sha` is the open one.
+- **Its turn.** The worktree is put back at the pinned SHA (added again for the job's branch at its
+  path when the push removed it; then `reset --hard` and `clean -fd`, ignored files kept), with the
+  job's base at that SHA, so the round's Patch is the fix alone. The job's runner appends
+  `## Fix N: CI` through the task source (a GitHub job's Fix lives beside its frozen text, never on
+  the issue) and moves the job from `shipping` to `working` (action `ship_fix`; never judged against
+  `SF_MAX_ITERATIONS`). From there the round is an ordinary iteration: reviews, Fix rounds, stops,
+  Accept, Abort.
+- **Its commit.** At Clean, MR preparation runs the test command as always, then commits the
+  reviewed change on top of the round's start (no MR text turn, no rebase) with the message
+  `fix(<ticket>): make the CI checks pass` and the body `CI round <n> of pull request #<pr>: <failed
+  checks>.`, and the job goes back to `shipping` (action `ship_round`) at the push step. A round that
+  changed nothing commits nothing: the round is closed unpushed and the job stops with `ci_failed`
+  ("the fix round changed nothing").
+- **Its push.** The guard checks the new commit, as before every push (the MR text check does not
+  apply: the commit carries its own message), and the branch is pushed without force, a
+  fast-forward of the pull request's branch; a refusal stops the job with `ship_failed`. The round's
+  `pushed_sha` and the pinned SHA become that commit, the open pull request is found again (never a
+  second one; its title and body stay as they were), and CI is waited on the new SHA with new
+  deadlines. A restart after the push but before its record finds origin's branch at the commit and
+  records it with no second push.
+- **The limit.** At `SF_CI_MAX_ROUNDS` the job stops with `ci_failed`, its message saying "after N
+  fix rounds". Retry reads CI again.
+
+### A moved base
+
+When the merge is refused with `ship_base_moved` or `ship_check_failed`, the job merges its base
+(GHA-90, `src/execution/ship-base.ts`) while it ran fewer than three base rounds
+(`SHIP_BASE_ROUNDS`); the fourth stops it with that code, "after 3 base merges". A base round is
+recorded in `ship.json` (`kind: "base"`), the worktree is put back at the pinned SHA, the base is
+fetched from origin and merged into the branch with `git merge --no-ff --no-edit` and the message
+`chore(<ticket>): merge <base> into the branch` (the factory's Git: no hooks, your identity and
+signing). Nothing is rebased or force-pushed: every push is a fast-forward. The guard checks the
+merge commit as every pushed commit, against its first parent, so the base's own changes since the
+pinned SHA are scanned too: a hit there stops the round (`ship_failed`) rather than publish less
+checked text.
+
+- **A clean merge of a moved base** (`ship_base_moved`): the merge commit is the round's `head` and
+  is pushed at once, with no turn and no review: only the base's commits entered the branch, and CI
+  judges the merged result.
+- **A clean merge whose check failed** (`ship_check_failed`): a fix round on top of the merge
+  commit, `## Fix N: Merge check`, its body the check's failure text, cleaned, redacted and marked
+  as a CI log is (`<ci-log check="merge check">`), under "The tests failed on this change merged
+  into <base> (<commit>). Make them pass."; its commit (`fix(<ticket>): make the merge check pass`)
+  goes on top of the merge commit. A fix round that changed nothing pushes nothing, not even the
+  merge commit: the round is closed and the job stops with `ship_check_failed` ("the fix round
+  changed nothing").
+- **A conflict**: the merge stays in progress and the job goes to `working` (action
+  `ship_conflict`) for a conflict turn (`mergeConflictPrompt`: the files, the base and its commit;
+  keep the reviewed behaviour and the base's changes, no conflict markers, no Git command). At its
+  end the factory stages every change and concludes the merge commit, the round's `head`; the
+  iteration is published with the Patch of the branch against the merged base commit (the pull
+  request's change now) and a note naming the files, and reviewed as usual. At Clean any further
+  change is committed on top of `head` (none: `head` itself is pushed), then the push and CI again.
+  A failed conflict turn, a marker left or a commit that fails aborts the merge, puts the worktree
+  back at the pinned SHA and stops the job with `ship_base_moved` and the reason. A conflict whose
+  check also failed gets the conflict turn only; the merge check runs again at the next merge.
 
 ## Norms
 

@@ -45,7 +45,12 @@ export type RunnerRequest =
   | { kind: 'retry' }
   // The pass of merged jobs (and Merged — archive): the move of a part onto its base once the
   // ticket it builds on is merged (MrPart.moveInRunner).
-  | { kind: 'move' };
+  | { kind: 'move' }
+  // A round of a shipping job after its pull request opened (src/execution/ship-round.ts,
+  // ship-base.ts): the fix turn of a red CI or a failed merge check (its Fix section's content and
+  // title), or the conflict turn of a base merge left in progress.
+  | { kind: 'ship_fix'; content: string; title: string }
+  | { kind: 'ship_conflict'; files: string[]; base_ref: string; base_commit: string };
 
 export type RunnerReply = { ok: true; result: unknown } | { ok: false; error: { code: string; message: string } };
 
