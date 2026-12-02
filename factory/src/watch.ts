@@ -146,7 +146,11 @@ function recordLines(record: Record<string, unknown>): string[] {
   }
   if (record.type === 'simplify_chosen') {
     const count = typeof record.suggestions === 'number' ? record.suggestions : 0;
-    return [`${prefix} simplification ${record.choice === 'skip' ? 'skipped' : 'chosen'} by the user: ${count} ${count === 1 ? 'suggestion' : 'suggestions'}`];
+    const suggestions = `${count} ${count === 1 ? 'suggestion' : 'suggestions'}`;
+    if (record.choice === 'declined') {
+      return [`${prefix} simplification declined by the workspace setting: ${suggestions}`];
+    }
+    return [`${prefix} simplification ${record.choice === 'skip' ? 'skipped' : 'chosen'} by the user: ${suggestions}`];
   }
   // The last review: its comments, its error or its time limit (LAST_REVIEW_TIMEOUT_MS of
   // src/last-review.ts, written out so the display does not load the session's module).

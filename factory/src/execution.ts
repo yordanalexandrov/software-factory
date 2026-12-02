@@ -14,6 +14,8 @@
 //   acceptGate, the simplification pass.
 // - execution/mr-steps.ts: MR preparation at Clean (markClean), retryMr, approve (the push), the
 //   merge request on the Git host, the Merge request screen.
+// - execution/ship-steps.ts: the auto-ship path after Clean in sf serve (push, pull request, the
+//   wait for its merge), driven from each job's ship.json.
 // - execution/handover-steps.ts: the hand-over to the user's checkout and its checks, the
 //   sandbox's config lock.
 // - execution/control.ts: pause and Resume, the usage-limit park, abort, reset,
@@ -64,6 +66,7 @@ import { MrPart, type RemoteBranch } from './execution/mr-steps.js';
 import type { JobStorePort, LivePort, LockPort, NoticePort, RunnerPort, SettingsPort, StopPort } from './execution/ports.js';
 import { ReviewsPart } from './execution/reviews.js';
 import type { ExecutionOptions } from './execution/shared.js';
+import { ShipPart } from './execution/ship-steps.js';
 import { StartPart } from './execution/start.js';
 import { StatusPart } from './execution/status.js';
 import { TurnsPart } from './execution/turns.js';
@@ -89,7 +92,7 @@ export class Execution implements RunnerWork {
   readonly #core: Core;
   readonly #config: Config;
   readonly #resolve: (name: string) => Promise<Workspace>;
-  readonly #parts: { start: StartPart; turns: TurnsPart; reviews: ReviewsPart; mr: MrPart; handover: HandoverPart; control: ControlPart; status: StatusPart };
+  readonly #parts: { start: StartPart; turns: TurnsPart; reviews: ReviewsPart; mr: MrPart; handover: HandoverPart; control: ControlPart; status: StatusPart; ship: ShipPart };
 
   // handbook: the loaded Handbook text; MR preparation sends its Git rules and MR template, the
   // review its review rules.
@@ -157,9 +160,10 @@ export class Execution implements RunnerWork {
       start,
     });
     const control = new ControlPart(store, locks, sessions, runner, settings, stop, { handover, mr, reviews, start, turns });
+    const ship = new ShipPart(store, locks, runner, notice, settings, mr, options.shipPollMs);
     core.bindClearAfter((workspace, except, log) => handover.clearAfter(workspace, except, log));
     wired = { turns, mr, control };
-    this.#parts = { start, turns, reviews, mr, handover, control, status };
+    this.#parts = { start, turns, reviews, mr, handover, control, status, ship };
     this.#core = core;
     this.#config = config;
     this.#resolve = resolve;
@@ -261,8 +265,9 @@ export class Execution implements RunnerWork {
     return this.#parts.mr.markClean(workspaceName, ticket, sensitive);
   }
 
-  retryMr(workspaceName: string, ticket: string): Promise<MrOutcome | { state: JobState; iteration: number; branch: string }> {
-    return this.#parts.mr.retryMr(workspaceName, ticket);
+  // The Retry: of a ship_failed stop, the auto-ship path's step again (execution/ship-steps.ts); else MR preparation's.
+  async retryMr(workspaceName: string, ticket: string): Promise<MrOutcome | { state: JobState; iteration: number; branch: string }> {
+    return (await this.#parts.ship.retry(workspaceName, ticket)) ?? this.#parts.mr.retryMr(workspaceName, ticket);
   }
 
   approve(workspaceName: string, ticket: string, asIs = false): Promise<MrOutcome> {
@@ -319,8 +324,31 @@ export class Execution implements RunnerWork {
     return this.#parts.handover.afterTaskCheck(workspaceName, ticket);
   }
 
+  // A runner's job change, as sf serve hears it: a hand-over the config lock held may go now, and a
+  // job that reached shipping is driven (execution/ship-steps.ts).
   afterJobChange(job: Job, from: JobState | null): Promise<void> {
+    this.#parts.ship.kick(job);
     return this.#parts.handover.afterJobChange(job, from);
+  }
+
+  // execution/ship-steps.ts: sf serve's own state changes drive a shipping job (kickShipping);
+  // its start drives every shipping job from its ship.json (resumeShipping).
+  kickShipping(job: Job): void {
+    this.#parts.ship.kick(job);
+  }
+
+  resumeShipping(): Promise<void> {
+    return this.#parts.ship.resumeShipping();
+  }
+
+  // Waits for the job's ship drive to end, when one runs.
+  shipSettled(workspaceName: string, ticket: string): Promise<void> {
+    return this.#parts.ship.settled(workspaceName, ticket);
+  }
+
+  // Ends every ship drive at its next step; none starts after (an Execution a test lets go).
+  stopShipping(): Promise<void> {
+    return this.#parts.ship.stop();
   }
 
   handOverLocked(workspace?: string): Promise<void> {

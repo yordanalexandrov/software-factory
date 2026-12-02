@@ -16,6 +16,10 @@ After its fixes (SF-159, SF-161 to SF-166): 2026-11-10, `sf smoke` PASS on `main
 (12 of 12 steps, every one of its 12 sandbox probes refused).
 Before it: 2026-11-08, `sf smoke` PASS on `main` at aa1a9f1 (12 of 12 steps, every sandbox probe
 refused), and the factory's test command passed in a sandbox without network on `main` at c66ab78.
+Since then: 2026-12-02, GHA-70 (auto-ship after Clean) moved one line. A workspace that opts in
+with `auto_ship` now has its Clean jobs pushed and their pull requests opened without you; merging
+stays yours. What it checks first is under "Protected", what it leaves open under "Open". No audit
+has looked at it yet.
 
 ## Protected
 
@@ -278,6 +282,20 @@ refused), and the factory's test command passed in a sandbox without network on 
   - Every file is scanned as text, whatever its attributes or bytes (a `-diff` or `binary`
     attribute, a NUL byte), and a workspace with `"guard": true` pushes no LFS files, whose content
     the guard cannot read.
+- **Auto-ship publishes only where you turned it on, and only after its checks.** It is off by
+  default. A workspace turns it on with `"auto_ship": true` in `workspaces.json`, and the registry
+  refuses that on a workspace whose tickets are not GitHub issues (`task_source`). A job you ever
+  had in your checkout never ships by itself. Before every push attempt, including one taken up
+  again after `sf serve` restarted, the factory reads the issue live:
+  - an edited, closed or unlabelled issue stops the job, and nothing is pushed;
+  - an issue that cannot be read is tried again, and after 30 minutes the job stops, with nothing
+    pushed;
+  - a job without its frozen Task (`source.json`) is refused, never taken as checked.
+
+  Then come the same checks as approve: the guard on exactly the commit that is pushed, the MR text
+  as that commit's message, and the ticket it builds on merged. The pull request it opens closes the
+  issue (`Closes #<n>`). **The factory never merges it**: a person merges it on GitHub, and the
+  factory only reads its state.
 - **Checked on every update.** `sf smoke` runs the sandbox and gate probes. A probe that gets
   through fails the smoke.
 
@@ -308,7 +326,14 @@ refused), and the factory's test command passed in a sandbox without network on 
 - **The factory itself runs as you,** outside any sandbox: fetch, commit, push, the merge request,
   and, after a merge it made, the deletion of that job's pushed branch on the host.
   That is why every change goes through a pull or merge request, and product repositories are
-  never pushed without your go.
+  never pushed without your go. The one exception is a workspace you set to `auto_ship`, next.
+- **With `auto_ship`, the factory publishes without you.** Once the reviewers say Clean, its
+  branch is pushed and the pull request is opened on GitHub, through your Git setup for `origin`
+  and `SF_GITHUB_TOKEN`, with no person reading the change first. What reaches GitHub is what the
+  reviewers and the guard passed; a finding they missed is published. The pull request still waits
+  for a person to merge it. Leave `auto_ship` off for a repository whose branches must not be
+  pushed before you have read them, such as a company repository. Aborting a shipping job leaves
+  its pushed branch and pull request as they are.
 - **The test command runs only where it is set.** The company workspaces have none yet, so their
   jobs reach the merge request without a test run.
 - **Outside the home directory** a sandboxed command still reads what the system lets any user

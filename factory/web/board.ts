@@ -15,7 +15,7 @@ type JobColumn = Exclude<Column, 'queue'>;
 // not also in Done; a pushed one is only in Done.
 const COLUMN_OF: Readonly<Record<JobState, JobColumn>> = {
   starting: 'implementing', working: 'implementing', waiting_limit: 'implementing',
-  awaiting_review: 'reviewing', preparing_mr: 'reviewing',
+  awaiting_review: 'reviewing', preparing_mr: 'reviewing', shipping: 'reviewing',
   needs_human: 'you', ready_for_human_review: 'you', handed_over: 'you', paused: 'you',
   pushed: 'done', aborted: 'done', failed: 'done',
 };
@@ -238,6 +238,15 @@ const STOPS = {
     reason: 'Push refused', button: () => 'Open the job',
     sentence: (job: JobRow) => `The factory never pushes to ${job.branch}. Rename the branch on the Merge request screen, or abort.`,
   },
+  // The auto-ship path's stops (src/execution/ship-steps.ts).
+  ship_failed: {
+    reason: 'Shipping failed', button: () => 'Retry',
+    sentence: (job: JobRow) => `The factory could not push the branch or open its pull request${said(job)}. Retry goes on from the step that failed.`,
+  },
+  pr_closed: {
+    reason: 'Pull request closed', button: () => 'Decide',
+    sentence: () => 'The pull request was closed without being merged. Restart the ticket, or abort.',
+  },
   // Any other code.
   other: {
     reason: 'Stopped', button: () => 'Open the job',
@@ -279,6 +288,8 @@ function sentence(job: JobRow): string {
       return claudeOn(job) ? `Claude and Codex are reviewing iteration ${it}` : `The Codex gate is reviewing iteration ${it}`;
     case 'preparing_mr':
       return 'Writing the MR text';
+    case 'shipping':
+      return 'Shipping (pull request open)';
     case 'needs_human':
       return stopEntry(job.stop_code).sentence(job).replace(/\.$/, '');
     case 'ready_for_human_review':

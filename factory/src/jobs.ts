@@ -1,13 +1,11 @@
 // Job state on disk: <state dir>/jobs/<workspace>/<ticket>/ with job.json, events.jsonl and
 // iterations/NNN/{report.md,patch.diff,meta.json,review.json,gate.json,gate-level.json,gate-override.json,simplify.json,last-review.json} (plus the
-// gate's schema and output files, and tree), ledger.json (the findings ledger) from the first Fix section on, task.md
-// (the Task file as the Implementer was last given it), from MR preparation on mr.md (and mr-factory.md once the user
-// edited it), tests-<N>.json (a run of the workspace's test command on iteration N), planner-suggestion.json (the
-// planner's pending note while the job waits for the user, src/planner.ts), planner-send.json (while
-// a Send of that note runs), last-review-skill/ and last-review-skill.json (the last review's copy of its skill,
-// src/last-review.ts), and objects/. Strictly parsed;
-// every file but the event log is replaced atomically. Knows nothing about the Implementer session, nor about Git:
-// tree and objects/ are only named here, src/changes.ts writes them.
+// gate's schema and output files, and tree), ledger.json (the findings ledger) from the first Fix section on, task.md (the Task file
+// as the Implementer was last given it), from MR preparation on mr.md (and mr-factory.md once the user edited it), tests-<N>.json (a
+// run of the workspace's test command on iteration N), planner-suggestion.json (the planner's pending note while the job waits for
+// the user, src/planner.ts), planner-send.json (while a Send of that note runs), last-review-skill/ and last-review-skill.json (the
+// last review's copy of its skill, src/last-review.ts), ship.json (src/ship-state.ts), and objects/. Strictly parsed; every file but
+// the event log is replaced atomically. Knows nothing about the Implementer session, nor about Git: tree and objects/ are only named here, src/changes.ts writes them.
 import { appendFile, type FileHandle, mkdir, readdir, readFile, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import * as z from 'zod/v4';
@@ -23,7 +21,7 @@ import type { Suggestion } from './simplify.js';
 import type { TestsOutcome, TestsRecord } from './test-command.js';
 
 export const JOB_STATES = ['starting', 'working', 'awaiting_review', 'needs_human', 'paused', 'waiting_limit', 'ready_for_human_review',
-  'handed_over', 'preparing_mr', 'pushed', 'aborted', 'failed'] as const;
+  'handed_over', 'preparing_mr', 'shipping', 'pushed', 'aborted', 'failed'] as const;
 export type JobState = (typeof JOB_STATES)[number];
 // The traits of a job state, each the name of a set of states (statesWith gives it, in JOB_STATES order):
 //   active: the session may be alive; nothing of a paused job runs, a handed_over job's changes wait in the user's checkout.
@@ -58,6 +56,7 @@ export const STATE_TRAITS: Readonly<Record<JobState, readonly Trait[]>> = {
   // The job's changes are in the workspace's checkout on its branch: the user reviews them there.
   handed_over: ['sayable', 'notified', 'waiting', 'ready', 'delivered', 'idle'],
   preparing_mr: ['active', 'running', 'sandboxed', 'busy', 'past_reviews'],
+  shipping: ['idle', 'past_reviews'], // auto-ship (src/execution/ship-steps.ts): only a workspace's own max_running counts it
   pushed: ['terminal', 'notified', 'delivered', 'idle', 'past_reviews'],
   aborted: ['terminal', 'restartable', 'idle', 'stopped'],
   failed: ['terminal', 'restartable', 'notified', 'idle', 'stopped'],
@@ -76,6 +75,7 @@ export const PAUSE_STEPS = ['turn', 'review', 'gate', 'simplify'] as const;
 export type PauseStep = (typeof PAUSE_STEPS)[number];
 export const RESTARTABLE_STATES = statesWith('restartable');
 export const RESUMABLE_STATES = statesWith('resumable');
+export const SHIPPING_STATES: readonly JobState[] = ['shipping']; // counted by a workspace's own max_running too (src/queue-workspace.ts)
 // How long a job parked on a usage limit without a parsed reset time waits before the run queue tries it again.
 export const LIMIT_RETRY_MS = 30 * 60_000;
 
@@ -87,7 +87,7 @@ export const JOB_ACTIONS = [
   // tests: the end of the run of the workspace's test command, a Tests Fix or a stop. mr_retry: the Retry's own stop when MR
   // preparation fails again before it began (retryMr). move: the move of a part onto its base, and its stop.
   'tests', 'mr_retry', 'ready', 'move', 'hand_over', 'take_back', 'push', 'pushed_by_user', 'marked_done', 'abort', 'pause', 'resume', 'park',
-  'limit_reset', 'fix', 'say', 'ask_for_changes', 'quick_fix',
+  'limit_reset', 'fix', 'say', 'ask_for_changes', 'quick_fix', 'ship', 'shipped', // ship, shipped: auto-ship (src/execution/ship-steps.ts)
 ] as const;
 export type JobAction = (typeof JOB_ACTIONS)[number];
 
@@ -116,7 +116,7 @@ export const JOB_TRANSITIONS: readonly JobTransition[] = Object.freeze([
   // asking is cut off in handed_over and goes on to needs_human (ask_interrupted, without a prepared
   // commit), which the retry of MR preparation (checkPrepareMr) takes on, and from there to any
   // state but a new job's starting, failed and pushed (approve refuses a cut-off step).
-  ...rows('repair_handover', JOB_STATES.filter((state) => !['starting', 'failed', 'pushed'].includes(state)), ['needs_human']),
+  ...rows('repair_handover', JOB_STATES.filter((state) => !['starting', 'failed', 'pushed', 'shipping'].includes(state)), ['needs_human']),
   ...rows('repair_handover', ['needs_human', 'ready_for_human_review', 'preparing_mr', 'aborted'], ['ready_for_human_review']),
   ...rows('publish', ['working'], ['awaiting_review', 'needs_human']),
   ...rows('mr_turn_end', ['preparing_mr', 'working'], ['awaiting_review', 'needs_human']), // working: a turn ending MR preparation's rebase
@@ -149,6 +149,7 @@ export const JOB_TRANSITIONS: readonly JobTransition[] = Object.freeze([
   ...rows('say', ['awaiting_review', 'needs_human', 'ready_for_human_review', 'handed_over'], ['working']),
   ...rows('ask_for_changes', ['handed_over'], ['needs_human']),
   ...rows('quick_fix', ['ready_for_human_review', 'handed_over'], ['working']), // sf quickfix (src/quick-fix.ts)
+  ...rows('ship', ['preparing_mr', 'needs_human'], ['shipping']), ...rows('ship', ['shipping'], ['needs_human']), ...rows('shipped', ['shipping'], ['pushed']), // auto-ship (src/execution/ship-steps.ts)
 ].map((row) => Object.freeze(row)));
 
 // Every refusal of checkTransition in this process; nothing clears it.
@@ -502,9 +503,9 @@ export type EventRecord = { ts: string; iteration: number } & (
   // The gate level of the iteration: the level, whether the gate runs, and why.
   | { type: 'gate_level'; level: GateLevel; ran: boolean; reasons: string[] }
   // The simplification pass: its outcome (the suggestions offered, those the factory
-  // dropped, or its error), and the user's choice on the offer (simplify or skip).
+  // dropped, or its error), and the user's choice on the offer (simplify or skip) or the workspace setting's decline.
   | { type: 'simplify'; reviewer: string; suggestions: number; dropped: number; error?: string; ignored?: true }
-  | { type: 'simplify_chosen'; choice: 'simplify' | 'skip'; suggestions: number }
+  | { type: 'simplify_chosen'; choice: 'simplify' | 'skip' | 'declined'; suggestions: number }
   // The user's choice on a job its GitHub issue stopped (src/issue-watch.ts), with the stop's code.
   | { type: 'issue_choice'; choice: 'apply' | 'ignore'; code: string }
   // The last review of the iteration: its comments, or its error (timed_out: it reached its time

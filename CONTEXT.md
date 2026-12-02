@@ -327,7 +327,8 @@ _Avoid_: incremental review, follow-up review
 **Simplification pass**:
 One read-only Claude session per Job, after the Clean Round of a Job that had a Fix
 section: it names what the review fixes added that the Task does not need, never what a fixed
-blocker finding needed. Its suggestions go to the User: Simplify (one Fix section "Simplify",
+blocker finding needed. Its suggestions go to the User (or, in a Workspace that declines it, straight to the
+Merge request screen): Simplify (one Fix section "Simplify",
 reviewed as usual, the suggestions recorded in the Ledger as the User's choice) or Skip (MR
 preparation, the suggestions shown on the job's Merge request screen, never in the MR text). It runs
 at most once per Job.
@@ -356,6 +357,11 @@ description; the factory, outside the sandbox, commits the reviewed change by th
 commit and rebases it onto the target branch. On a conflict the Implementer resolves the files and
 the change goes back to review. Then the factory removes the Worktree and leaves the Branch with
 one commit for Human review. The User opens the merge request after Approve.
+
+**Shipping**:
+The state of a Job of a Workspace with auto-ship after Clean: the factory pushes the Branch, opens
+the pull request and waits for it to be merged, without the User.
+_Avoid_: deploying, releasing
 
 ### Rules and templates
 

@@ -1554,7 +1554,7 @@ type PromptEntry = Extract<ShownEntry, { t: 'prompt' }>;
 // Who an entry is of, as the prototype names them.
 const WHO: Readonly<Record<StreamWho, string>> = { implementer: 'Implementer', claude: 'Claude review', codex: 'Codex gate', mr: 'MR writer', factory: 'Factory', you: 'You' };
 const STATE_WORD: Readonly<Record<string, string>> = {
-  starting: 'Starting', working: 'Implementing', awaiting_review: 'In review', preparing_mr: 'Writing the MR', needs_human: 'Waiting for you',
+  starting: 'Starting', working: 'Implementing', awaiting_review: 'In review', preparing_mr: 'Writing the MR', shipping: 'Shipping (pull request open)', needs_human: 'Waiting for you',
   ready_for_human_review: 'Ready for you', handed_over: 'Handed over to your checkout', paused: 'Paused by you', waiting_limit: 'Waiting for limits', pushed: 'Pushed', aborted: 'Aborted', failed: 'Failed',
 };
 // The line of a state change that is not a stop; the factory's own line when it gives one (the

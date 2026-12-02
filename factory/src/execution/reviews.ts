@@ -17,6 +17,7 @@ import { claudeReviews, type FileChange, type GateOverride, type GateRecord, typ
 import { entryItem, isSimplification, SIMPLIFIER, type Decision, DECISIONS, LEDGER_ID, type LedgerEntry, FACTORY_PROBLEMS, settle, unappliedEntries, unsettled } from '../ledger.js';
 import { fileSections, filesOfTree, treeDiff } from '../patch.js';
 import { Redactor } from '../redact.js';
+import { simplifyPolicy } from '../registry.js';
 import { checkedMeta, type DeltaReads, deltaMaterial, dropOutside, judgedChange, roundGateDecision, withClean, withinDelta, withoutEmptyReasons } from '../review-delta.js';
 import { budgetMessage, type GateBudget, gateBudget, type GatePlace, gatePlace, roundOutcome, roundRuns, type SessionEnd } from '../round.js';
 import { readJobRules } from '../rules-docs.js';
@@ -331,21 +332,8 @@ export class ReviewsPart {
         return this.#acceptTests(job, accepted, gate);
       }
       if (code === SIMPLIFY_CODE) {
-        // Skip: MR preparation as after the clean gate, with the paths both reviewers accepted;
-        // simplify.json is marked skipped, so the Merge request screen lists the suggestions
-        // (src/mr-notes.ts).
-        // No gate override: the gate was clean.
-        const record = await this.#store.jobs.readSimplify(workspaceName, ticket, job.iteration);
-        const sensitive = [...new Set([...accepted, ...gateAccepted])];
-        return this.#prepare(job, sensitive, { onAccepted: async () => {
-          const at = now();
-          if (record !== undefined && 'suggestions' in record) {
-            await this.#store.jobs.writeSimplify(workspaceName, ticket, job.iteration, { ...record, skipped_at: at });
-          }
-          await this.#store.jobs.appendEvent(workspaceName, ticket, {
-            ts: at, iteration: job.iteration, type: 'simplify_chosen', choice: 'skip', suggestions: record !== undefined && 'suggestions' in record ? record.suggestions.length : 0,
-          });
-        } });
+        // Skip, with the paths both reviewers accepted. No gate override: the gate was clean.
+        return this.#passOver(job, [...new Set([...accepted, ...gateAccepted])], await this.#store.jobs.readSimplify(workspaceName, ticket, job.iteration), 'skip');
       }
       const unapplied = LEDGER_ACCEPT_CODES.includes(code) || code === 'iteration_limit'
         ? await this.#ledgerUnapplied(job, gate, code)
@@ -771,6 +759,16 @@ export class ReviewsPart {
     }
   }
 
+  // The user's Skip or the workspace's decline: MR preparation, then simplify.json marked skipped (src/mr-notes.ts lists it) and the choice's event.
+  #passOver(job: Job, sensitive: string[], record: SimplifyRecord | undefined, choice: 'skip' | 'declined'): Promise<{ state: JobState; iteration: number; branch: string }> {
+    const offered = record !== undefined && 'suggestions' in record ? record : undefined;
+    return this.#prepare(job, sensitive, { onAccepted: async () => {
+      const at = now();
+      await (offered === undefined ? undefined : this.#store.jobs.writeSimplify(job.workspace, job.ticket, job.iteration, { ...offered, skipped_at: at }));
+      await this.#store.jobs.appendEvent(job.workspace, job.ticket, { ts: at, iteration: job.iteration, type: 'simplify_chosen', choice, suggestions: offered?.suggestions.length ?? 0 });
+    } });
+  }
+
   // MR preparation after a clean round (afterClean, the pass's outcome and its Skip): once it is
   // under way, the iteration's last review starts beside it (LastReviewStep). Only under the lock.
   async #prepare(job: Job, sensitive: string[], options?: { onAccepted?: () => Promise<void> }): Promise<{ state: JobState; iteration: number; branch: string }> {
@@ -926,15 +924,17 @@ export class ReviewsPart {
     await this.applying(job, () => this.#offerSimplify(job, record, sensitive));
   }
 
-  // The outcome of the pass: suggestions are offered to the user (needs_human, simplify_offered);
-  // none, or a failed run, goes on to MR preparation. Only under the lock.
+  // The outcome of the pass: suggestions are offered to the user (needs_human, simplify_offered), or declined as Skip where the
+  // workspace's simplify setting (resolved now; unresolved: offer) is decline; none, or a failed run, goes on to MR preparation. Only under the lock.
   async #offerSimplify(job: Job, record: SimplifyRecord, sensitive: string[]): Promise<void> {
     if (!('suggestions' in record) || record.suggestions.length === 0) {
       await this.#prepare(job, sensitive);
-      return;
+    } else if ((await this.#settings.resolve(job.workspace).then(simplifyPolicy, () => 'offer')) === 'decline') {
+      await this.#passOver(job, sensitive, record, 'declined');
+    } else {
+      // from: awaiting_review (afterClean from afterClaude, #gated and #pickUp; #simplifyEnded current)
+      await this.#store.transition(job, 'needs_human', 'verdict', { code: SIMPLIFY_CODE, message: offerMessage(record.suggestions) });
     }
-    // from: awaiting_review (afterClean from afterClaude, #gated and #pickUp; #simplifyEnded current)
-    await this.#store.transition(job, 'needs_human', 'verdict', { code: SIMPLIFY_CODE, message: offerMessage(record.suggestions) });
   }
 
   // The user's Simplify on the offer (sf simplify, the dashboard's Simplify): one Fix section

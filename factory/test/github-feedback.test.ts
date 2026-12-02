@@ -49,7 +49,7 @@ test('jobFeedback gives each job state its label and comment key', () => {
     paused: ['working', undefined], waiting_limit: ['working', undefined],
     needs_human: ['needsYou', `stop/${CREATED}/${UPDATED}`], failed: ['needsYou', `stop/${CREATED}/${UPDATED}`],
     ready_for_human_review: ['needsYou', `ready/${CREATED}/${COMMIT}`], handed_over: ['needsYou', `ready/${CREATED}/${COMMIT}`],
-    pushed: [null, undefined], aborted: [null, `aborted/${CREATED}`],
+    shipping: ['inReview', undefined], pushed: [null, undefined], aborted: [null, `aborted/${CREATED}`],
   };
   for (const state of JOB_STATES) {
     const feedback = jobFeedback(job(state));

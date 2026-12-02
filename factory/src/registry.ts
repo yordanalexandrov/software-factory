@@ -22,7 +22,11 @@
 // key prefixes, the Jira site and the allowlist hook of the issue read; absent or off: no import)
 // and an optional `task_source` (src/github-issues.ts: the workspace's tickets are its GitHub
 // repository's issues, keyed <prefix>-<number>, with the state labels' names; absent: the Task
-// files, as always). The registry is read at each use, so a change applies to the next read.
+// files, as always) and an optional `auto_ship` (src/execution/ship-steps.ts: a Clean job is pushed,
+// its pull request opened and its merge awaited without the user; only with the GitHub task source;
+// absent: false) and an optional `simplify` (offer or decline: whether the simplification pass's
+// suggestions stop the job for the user; absent: decline with auto_ship, else offer). The registry
+// is read at each use, so a change applies to the next read.
 import { mkdir, readFile, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
@@ -122,6 +126,12 @@ const taskSourceSchema = z.strictObject({
   const names = Object.values(sourceLabels(source.labels)).map((name) => name.toLowerCase());
   return new Set(names).size === names.length;
 }, { message: 'the five label names (after the defaults) must differ, compared case-insensitively', path: ['labels'] });
+
+// A workspace's simplify setting: offer, the simplification pass's suggestions stop the job for
+// the user (simplify_offered); decline, the factory declines them by itself and goes on to MR
+// preparation, listing them on the Merge request screen. Absent: decline with auto_ship, else offer.
+export const SIMPLIFY_POLICIES = ['offer', 'decline'] as const;
+export type SimplifyPolicy = (typeof SIMPLIFY_POLICIES)[number];
 
 // The hand-over settings: checkout hands a job ready for review over to the
 // workspace's checkout; off leaves it in ready_for_human_review.
@@ -231,6 +241,8 @@ const registrySchema = z.strictObject({
       last_review_skill: absolutePath.optional(),
       issue_import: issueImportSchema.optional(),
       task_source: taskSourceSchema.optional(),
+      auto_ship: z.boolean().optional(),
+      simplify: z.enum(SIMPLIFY_POLICIES).optional(),
     }),
   ),
   digest: digestSettingsSchema.optional(),
@@ -425,6 +437,22 @@ export interface Workspace {
   lastReviewSkill?: string;
   // The workspace's task_source with its labels filled in; absent: the Task files are the source.
   taskSource?: GithubIssuesSettings;
+  // "auto_ship": true in workspaces.json (only with the GitHub task source): a Clean job is pushed,
+  // its pull request opened and its merge awaited by sf serve (src/execution/ship-steps.ts); absent otherwise.
+  autoShip?: true;
+  // The resolved simplify setting (workspaceSimplify), set when the entry has simplify or auto_ship;
+  // absent: offer. Read it through simplifyPolicy.
+  simplify?: SimplifyPolicy;
+}
+
+// A workspace entry's simplify setting: its own, else decline with auto_ship, else offer.
+export function workspaceSimplify(entry: WorkspaceEntry): SimplifyPolicy {
+  return entry.simplify ?? (entry.auto_ship === true ? 'decline' : 'offer');
+}
+
+// A resolved workspace's simplify setting; one built without it offers.
+export function simplifyPolicy(workspace: Pick<Workspace, 'simplify'>): SimplifyPolicy {
+  return workspace.simplify ?? 'offer';
 }
 
 // The entries whose ignored work_checkout differs from the checkout, for one warning at start.
@@ -450,6 +478,12 @@ export function parseRegistry(text: string): Registry {
   if (!parsed.success) {
     const issues = parsed.error.issues.map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`);
     throw new FactoryError('registry_invalid', `${REGISTRY_FILE} is invalid: ${issues.join('; ')}.`);
+  }
+  // Auto-ship reads the issue before the push and closes it with the pull request: only a
+  // workspace whose tickets are GitHub issues may ship by itself.
+  const shipless = Object.entries(parsed.data.workspaces).filter(([, entry]) => entry.auto_ship === true && entry.task_source === undefined).map(([name]) => name);
+  if (shipless.length > 0) {
+    throw new FactoryError('registry_invalid', `${REGISTRY_FILE} is invalid: ${shipless.map((name) => `workspaces.${name}.auto_ship: auto-ship needs the GitHub task source (task_source)`).join('; ')}.`);
   }
   return parsed.data;
 }
@@ -507,6 +541,9 @@ export async function resolveWorkspace(name: string, dir = configDir()): Promise
       ...(entry.auto_planner === true ? { autoPlanner: true } : {}),
       ...(entry.last_review_skill !== undefined ? { lastReviewSkill: entry.last_review_skill } : {}),
       ...(taskSource !== undefined ? { taskSource } : {}),
+      ...(entry.auto_ship === true ? { autoShip: true as const } : {}),
+      // The default offer stays implicit (simplifyPolicy reads it), as every absent key here.
+      ...(entry.simplify !== undefined || entry.auto_ship === true ? { simplify: workspaceSimplify(entry) } : {}),
     };
   } catch (error) {
     if (error instanceof FactoryError) {

@@ -86,6 +86,9 @@ export interface ExecutionOptions {
   // the Execution: moves the ticket's active Task file to the archive and retires its finished job in
   // one lock acquisition; the retired job, if any. Without it the Archive retires the job alone.
   archiveTicket?: (workspace: string, ticket: string) => Promise<Retired | undefined>;
+  // The auto-ship path's poll (src/execution/ship-steps.ts); only tests give a shorter one.
+  // Without it, SHIP_POLL_MS.
+  shipPollMs?: number;
 }
 
 // The options of a Fix section (fix).
