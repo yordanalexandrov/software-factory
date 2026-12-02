@@ -68,6 +68,9 @@ export const STOPS = {
   iteration_limit: row('decision', [ACCEPT, GO_ON, SEND, RESTART, ABORT], { group: 'limit' }),
   simplify_offered: row('decision', [action('simplify', 'Simplify'), action('accept', 'Skip'), SEND, ABORT], { group: 'simplify' }),
   tests_failed: row('decision', [ACCEPT, SEND, ABORT], { group: 'tests' }),
+  // A GitHub job's issue changed, or was closed or lost its ready label, during a turn (src/issue-watch.ts).
+  issue_changed: row('decision', [action('issue-apply', 'Use the new text'), action('issue-ignore', 'Ignore the edit'), RESTART, ABORT]),
+  issue_withdrawn: row('decision', [action('issue-ignore', 'Go on'), ABORT]),
   fetch_failed: row('error', [RETRY, action('goon', 'Tell it to go on', 'not_retryable'), ABORT]),
   mr_serve_restarted: row('error', [RETRY, GO_ON, ABORT], { aliases: ['mr_interrupted'] }),
   mr_failed: row('error', [RETRY, GO_ON, ABORT], { aliases: ['mr_commit_failed', 'mr_rebase_failed'] }),
@@ -185,7 +188,7 @@ export interface JobActions {
 
 // The actions whose availability is given, every one the page may ask.
 export const ACTION_IDS: readonly ActionId[] = [
-  'approve', 'abort', 'say', 'quickfix', 'goon', 'review', 'retry', 'accept', 'settle', 'simplify', 'archive', 'mr-create', 'mr-merge', 'mr-status',
+  'approve', 'abort', 'say', 'quickfix', 'goon', 'review', 'retry', 'accept', 'settle', 'simplify', 'issue-apply', 'issue-ignore', 'archive', 'mr-create', 'mr-merge', 'mr-status',
   'pause', 'resume', 'restart', 'handover', 'takeback', 'handed-done', 'merged-archive', 'mr-save', 'mr-reset', 'review-mr',
 ];
 
@@ -261,6 +264,9 @@ const mrOff = (host: MrHost | null | undefined): string => (host === null || hos
 // Resume takes the message.
 const pausedTurn = (job: Job): boolean => RESUME_STATES.includes(job.state) && job.paused?.from === 'working';
 
+// The stops of a GitHub job's issue (src/issue-watch.ts), which Ignore the edit (Go on) answers.
+const ISSUE_STOPS: readonly StopCode[] = ['issue_changed', 'issue_withdrawn'];
+
 const SETTLE_REASON = `only while a stop waits for you to settle ledger findings (${STOP_CODES.filter((code) => rowOf(code).settle !== null).join(', ')}).`;
 
 // Why an action is unavailable for the job, or ''. The factory's own guards decide again.
@@ -318,6 +324,10 @@ function availabilityOf(id: ActionId, job: Job, facts: JobFacts, now: Date): str
       return retryable(job, now) ? '' : 'only after a transient MR preparation failure.';
     case 'simplify':
       return stopRowOf(job, now)?.row.group === 'simplify' ? '' : 'only when the simplification pass offers suggestions (simplify_offered).';
+    case 'issue-apply':
+      return stopRowOf(job, now)?.code === 'issue_changed' ? '' : 'only when the job stopped because its issue changed (issue_changed).';
+    case 'issue-ignore':
+      return ISSUE_STOPS.includes(stopRowOf(job, now)?.code ?? 'other') ? '' : 'only when the job stopped because its issue changed or was withdrawn (issue_changed, issue_withdrawn).';
     case 'accept':
       return acceptable(job, facts, now)
         ? '' : 'only at the Fix round limit, or after the gate or the ledger stopped the job or when the simplification pass offered suggestions, with a clean Claude review (or none on the job).';

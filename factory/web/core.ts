@@ -44,11 +44,14 @@ const ACTION_LABELS: Readonly<Record<string, string>> = {
   'merged-archive': 'Merged — archive',
   'review-mr': 'Review the MR and push',
   'suggestion-send': 'Send', 'suggestion-dismiss': 'Dismiss',
+  'issue-apply': 'Use the new text', 'issue-ignore': 'Ignore the edit',
 };
 const PENDING_REASONS: Readonly<Record<string, string>> = {
   accept: 'the override was requested; waiting for its outcome.',
   settle: 'a settlement was requested; waiting for its outcome.',
   simplify: 'the simplification was requested; waiting for its outcome.',
+  'issue-apply': 'the issue\'s new text was chosen; waiting for its outcome.',
+  'issue-ignore': 'going on with the issue as it was; waiting for its outcome.',
   approve: 'the push was requested; waiting for its outcome.',
   abort: 'abort was requested; waiting for its outcome.',
   say: 'the message is being sent.',
@@ -73,6 +76,8 @@ const PENDING_TEXT: Readonly<Record<string, string>> = {
   accept: 'Accepting over the gate…',
   settle: 'Settling the finding…',
   simplify: 'Writing the Simplify Fix section…',
+  'issue-apply': 'Writing the Fix section with the issue\'s new text…',
+  'issue-ignore': 'Going on with the issue as it was…',
   approve: 'Pushing the branch…',
   abort: 'Abort requested; waiting for the job to end.',
   say: 'Sending the message…',

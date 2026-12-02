@@ -50,6 +50,7 @@ import { FactoryError } from './errors.js';
 import type { Decision } from './ledger.js';
 import type { ForgeKind } from './forge.js';
 import { type OpenRequest, type ReviewThread, workspaceForge } from './forge-comments.js';
+import { type IssueChoice, type IssueChoiceResult, ISSUE_CHOICES } from './issue-watch.js';
 import type { Job, JobMr, JobState, JobStore, PauseStep } from './jobs.js';
 import { type MergeRequestOverview, mergeRequestOverview } from './mr-overview.js';
 import type { Workspace } from './registry.js';
@@ -244,6 +245,15 @@ export class Execution implements RunnerWork {
 
   simplify(workspaceName: string, ticket: string): Promise<{ state: JobState; iteration: number; check_after_minutes: number }> {
     return this.#parts.reviews.simplify(workspaceName, ticket);
+  }
+
+  // sf issue (src/issue-watch.ts): the user's choice on a job its GitHub issue stopped, applied in
+  // the job's runner; any other job or state is refused with nothing written.
+  async issueChoice(workspaceName: string, ticket: string, choice: IssueChoice): Promise<IssueChoiceResult> {
+    if (!(ISSUE_CHOICES as readonly string[]).includes(choice)) {
+      throw new FactoryError('bad_request', `The choice must be ${ISSUE_CHOICES.join(' or ')}.`);
+    }
+    return this.#parts.control.request(workspaceName, ticket, { kind: 'issue', choice }) as Promise<IssueChoiceResult>;
   }
 
   // execution/mr-steps.ts

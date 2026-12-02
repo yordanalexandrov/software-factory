@@ -8,6 +8,7 @@ import { changedImages, type ImageRef, jobAttachment, type JobAttachment, type R
 import { FactoryError } from '../errors.js';
 import { GATE_REVIEWER } from '../gate.js';
 import { claudeReviews, type Job, type JobState, LIMIT_RETRY_MS, now, PAUSABLE_STATES, type PauseStep, RESUMABLE_STATES, TERMINAL_STATES } from '../jobs.js';
+import { applyIssueChoice, checkIssueChoice } from '../issue-watch.js';
 import { type Decision, SIMPLIFIER } from '../ledger.js';
 import { gitBusy } from '../mr.js';
 import { factoryPrompt } from '../prompts.js';
@@ -621,6 +622,9 @@ export class ControlPart {
       case 'simplify':
         this.#peers.reviews.checkSimplify(job);
         break;
+      case 'issue':
+        checkIssueChoice(job, request.choice);
+        break;
       case 'resume':
         this.#checkResume(job, request.message);
         break;
@@ -660,6 +664,10 @@ export class ControlPart {
         return this.#peers.reviews.settleInRunner(workspace, ticket, request.id, request.decision, request.note);
       case 'simplify':
         return this.#peers.reviews.applySimplify(workspace, ticket);
+      case 'issue':
+        return this.#locks.locked(() => applyIssueChoice({
+          store: this.#store, fix: (job, content, options) => this.#peers.turns.fix(job, content, options), startReview: (job) => this.#peers.reviews.startReview(job),
+        }, workspace, ticket, request.choice));
       case 'resume':
         return this.#resumePaused(workspace, ticket, request.message);
     }

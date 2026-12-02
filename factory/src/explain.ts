@@ -143,9 +143,10 @@ export interface StopAnswer {
 export type StopFacts = Pick<JobFacts, 'ledger' | 'review'>;
 
 // The sf command of a shown action (the one the dashboard posts): goon says "Go on.", say a message;
-// every other action is sf <action>.
+// issue-apply and issue-ignore are sf issue with apply or ignore; every other action is sf <action>.
 export function actionCommand(job: Pick<Job, 'workspace' | 'ticket'>, action: ActionId): string {
-  const args = action === 'goon' ? ['say', '"Go on."'] : action === 'say' ? ['say', '"<message>"'] : [action];
+  const args = action === 'goon' ? ['say', '"Go on."'] : action === 'say' ? ['say', '"<message>"']
+    : action === 'issue-apply' || action === 'issue-ignore' ? ['issue', action.slice('issue-'.length)] : [action];
   return ['sf', args[0]!, job.workspace, job.ticket, ...args.slice(1)].join(' ');
 }
 

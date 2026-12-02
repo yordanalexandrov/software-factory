@@ -135,7 +135,7 @@ const STATIC_FILES: Record<string, { file: string; type: string }> = {
 // mr-view), saveMr and resetMr (POST mr-save and mr-reset). On the dashboard only: sendSuggestion
 // and dismissSuggestion, the planner's suggestion (src/planner.ts), and sendLastReview and
 // dismissLastReview, the last review's comments (src/last-review-choices.ts).
-export type DashboardActions = Pick<Execution, 'start' | 'approve' | 'abort' | 'say' | 'quickFix' | 'retryReview' | 'retryMr' | 'acceptGate' | 'settle' | 'simplify' | 'archiveFinished'
+export type DashboardActions = Pick<Execution, 'start' | 'approve' | 'abort' | 'say' | 'quickFix' | 'retryReview' | 'retryMr' | 'acceptGate' | 'settle' | 'simplify' | 'issueChoice' | 'archiveFinished'
   | 'createMergeRequest' | 'mergeMergeRequest' | 'mergeRequestStatus' | 'mergeRequestHost' | 'pause' | 'resumePaused' | 'restart'
   | 'handover' | 'takeback' | 'handedDone' | 'markMerged' | 'checkHandedOver' | 'mergeRequestView' | 'saveMr' | 'resetMr' | 'openMergeRequests' | 'mergeRequestThreads' | 'mergeRequestOverview'
   | 'sendSuggestion' | 'dismissSuggestion' | 'sendLastReview' | 'dismissLastReview'>;

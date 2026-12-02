@@ -45,8 +45,6 @@ const RESTARTABLE: readonly JobState[] = ['failed', 'aborted'];
 const RUNNING: readonly JobState[] = ['starting', 'working', 'awaiting_review', 'preparing_mr', 'waiting_limit'];
 // While a card runs and the page is visible, api/jobs is read again this often.
 const REFRESH_MS = 15000;
-// An ok or info message of the toast goes after this long, unless the pointer is on it.
-const TOAST_MS = 6000;
 
 // The job can be pushed: the branch prepared at Clean is ready, or its push failed and approve
 // tries again.
@@ -95,6 +93,15 @@ const SETTLE_CHOICE = `${SETTLE_LABELS.accept} or ${SETTLE_LABELS.fix}`;
 // the card's reason, the sentence (with the job's numbers, or the words without one that is not
 // known) and the card's button. N, M, X and T come from the job.
 const STOPS = {
+  // A GitHub job's issue changed, or was closed or lost its ready label, during a turn (src/issue-watch.ts).
+  issue_changed: {
+    reason: 'The issue changed', button: () => 'Decide',
+    sentence: () => "The issue's text changed while the job ran. Read the diff and decide: use the new text, ignore the edit, restart or abort.",
+  },
+  issue_withdrawn: {
+    reason: 'The issue was withdrawn', button: () => 'Decide',
+    sentence: () => 'The issue was closed or lost its ready label while the job ran. Go on with the job, or abort it.',
+  },
   simplify_offered: {
     reason: 'Simplification offered', button: () => 'Simplify or skip',
     sentence: (job: JobRow) => (stopCount(job) !== null && typeof job.stop?.saves_lines === 'number'
@@ -1214,32 +1221,3 @@ function scheduleRefresh(): void {
     });
   }, REFRESH_MS);
 }
-
-// ---------- The toast: the board's messages ----------
-
-// One message at a time, a new one replacing the old: ok and info go after TOAST_MS (not while
-// the pointer is on it), errors stay until closed; × and Escape close it.
-function toast(outcome: Outcome | null): void {
-  const node = byId('toast');
-  clearTimeout(state.toastTimer ?? undefined);
-  state.toastTimer = null;
-  state.toastLevel = outcome?.level ?? null;
-  if (outcome === null) {
-    node.hidden = true;
-    byId('toast-text').textContent = '';
-    return;
-  }
-  const alert = outcome.level === 'error' || outcome.level === 'warn';
-  node.setAttribute('role', alert ? 'alert' : 'status');
-  node.className = alert ? 'err' : '';
-  byId('toast-text').textContent = outcome.text;
-  node.hidden = false;
-  armToast();
-}
-
-function armToast(): void {
-  if ((state.toastLevel === 'ok' || state.toastLevel === 'info') && !state.toastHover && state.toastTimer === null) {
-    state.toastTimer = setTimeout(() => toast(null), TOAST_MS);
-  }
-}
-
