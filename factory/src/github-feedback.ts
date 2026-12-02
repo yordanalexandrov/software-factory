@@ -77,6 +77,9 @@ export function jobFeedback(job: Job): JobFeedback {
           text: `The change for this issue is ready for the user's review on the factory's board, on the branch \`${job.branch}\`.`,
         },
       };
+    // Auto-ship: in review from the push on, with the pull request's link once it is open.
+    case 'shipping':
+      return job.mr !== null ? { label: 'inReview', comment: { key: `pr/${job.mr.number}`, text: `Pull request: ${job.mr.url}` } } : { label: 'inReview' };
     case 'pushed':
       return job.mr?.state === 'open'
         ? { label: 'inReview', comment: { key: `pr/${job.mr.number}`, text: `Pull request: ${job.mr.url}` } }

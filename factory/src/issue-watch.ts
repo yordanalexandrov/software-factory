@@ -19,6 +19,7 @@ import { githubIssueSource, type IssueTask } from './github-source.js';
 import { type JobSource, readJobSource, writeJobSource } from './job-source.js';
 import { claudeReviews, type Job, type JobState, type JobStore, now } from './jobs.js';
 import type { Workspace } from './registry.js';
+import { lastStateChange, readShip, writeShip } from './ship-state.js';
 import { taskDiff } from './task-file.js';
 import type { JobStorePort } from './execution/ports.js';
 import { exists, type FixOptions } from './execution/shared.js';
@@ -185,8 +186,10 @@ function issueParts(text: string, ticket: string, title: string): { title: strin
 // turn's end stops the job (publish_failed) and no review starts. The issue is read with the text
 // of a withdrawn issue too, so an edit after an accepted withdrawal still counts. read: the live
 // read (tests); the workspace's GitHub source by default.
+// failedRead: throw makes a failed live read the caller's (the auto-ship path's push, which never
+// publishes without the read, src/execution/ship-steps.ts) instead of logging it.
 export async function watchIssue(workspace: Workspace, jobs: JobStore, job: Job,
-  read?: (ticket: string) => Promise<IssueTask>): Promise<{ code: IssueStopCode; message: string } | undefined> {
+  read?: (ticket: string) => Promise<IssueTask>, failedRead: 'log' | 'throw' = 'log'): Promise<{ code: IssueStopCode; message: string } | undefined> {
   if (workspace.taskSource === undefined) {
     return undefined;
   }
@@ -200,6 +203,9 @@ export async function watchIssue(workspace: Workspace, jobs: JobStore, job: Job,
   try {
     live = await (read ?? ((key: string) => githubIssueSource(workspace).issueTask(key, { fresh: true, withdrawnText: true })))(ticket);
   } catch (error) {
+    if (failedRead === 'throw') {
+      throw error;
+    }
     const code = error instanceof FactoryError ? error.code : (error as NodeJS.ErrnoException | undefined)?.code ?? 'unknown';
     console.error(`issue watch: ${workspace.name} ${ticket}: the issue could not be read (${code}); the job goes on and the next turn's end reads it again`);
     return undefined;
@@ -288,6 +294,14 @@ export async function applyIssueChoice(ports: IssueChoicePorts, workspace: strin
     ? { ...changes, accepted: [...changes.accepted, pending.fingerprint], pending: null }
     : { ...changes, withdrawn_accepted: [...changes.withdrawn_accepted, pending.reason], pending: null });
   await event();
+  // A job the auto-ship path stopped before its push goes back to that step (sf serve drives it);
+  // a stop at a turn's end goes on to the review, whatever an older ship.json says.
+  const ship = await readShip(store.jobs, workspace, ticket);
+  if (ship !== undefined && ship.step === 'push' && (await lastStateChange(store.jobs, workspace, ticket))?.from === 'shipping') {
+    await writeShip(store.jobs, workspace, ticket, { ...ship, status: 'pending', step_at: now(), last_error: null });
+    // from: needs_human (checkIssueChoice)
+    return { state: (await store.transition(job, 'shipping', 'ship')).state, iteration: job.iteration };
+  }
   // As TurnsPart.goOn for a round without stored verdicts: the published iteration's review runs.
   await store.jobs.removeGate(workspace, ticket, job.iteration);
   if (claudeReviews(job)) {

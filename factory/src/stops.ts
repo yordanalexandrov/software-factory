@@ -101,6 +101,10 @@ export const STOPS = {
   mr_push_failed: row('error', [action('approve', 'Push again'), ABORT]),
   // Renaming the branch is on the Merge request screen.
   mr_push_protected: row('error', [ABORT]),
+  // The auto-ship path (src/execution/ship-steps.ts): a step failed (Retry takes it on again), or
+  // the pull request was closed without its merge.
+  ship_failed: row('error', [RETRY, ABORT]),
+  pr_closed: row('decision', [RESTART, ABORT]),
   // Any other code.
   other: row('error', [SEND, ABORT]),
 } satisfies Record<string, StopRow>;

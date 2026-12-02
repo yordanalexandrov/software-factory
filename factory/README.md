@@ -1111,7 +1111,7 @@ a new `sf serve` and an old runner.
 ## State format version
 
 The state directory holds `state-version` (SF-101, `src/state-version.ts`), a whole number: the
-format of the state files the factory last wrote. This release writes `12`. `sf serve` and every
+format of the state files the factory last wrote. This release writes `13`. `sf serve` and every
 runner (`sf run`) read it at start: a missing file gets the current version; an equal one goes on;
 a lower one runs the migrations from it to the current one in order (`MIGRATIONS`), then
 writes the new number; a higher one refuses to start with `state_too_new` ("the state
@@ -1140,7 +1140,10 @@ changes nothing. Version 11 (SF-314): `job.json` may hold `clean`, `meta.json` `
 review or gate item `outside_delta`; its migration from 10 changes nothing. Version 12 (GHA-30): a
 job directory may hold `source.json` (a GitHub ticket's frozen Task and its Fix sections, section
 [GitHub issues](#github-issues)), where an older factory would look for a Task file instead; its
-migration from 11 changes nothing.
+migration from 11 changes nothing. Version 13 (GHA-70): `job.json` may hold the state `shipping`
+and a job's events the changes of the actions `ship` and `shipped`, which an older factory's strict
+schema refuses, and a job directory may hold `ship.json` (section [Auto-ship](#auto-ship)); a job
+without them never shipped, so its migration from 12 changes nothing.
 
 A new file or event that no older factory reads, and that changes the meaning of nothing it does
 read, is not a change of the format. So SF-128 kept `STATE_VERSION` at 1: its `tests-<N>.json`
@@ -2450,6 +2453,11 @@ ended. A restart of `sf serve` therefore leaves a working job working.
       `simplify_chosen` event (`choice: "skip"`), no `gate-override.json`. The suggestions are
       listed on the Merge request screen, never in the MR text (below). Answering the offer with
       `sf say` is neither: nothing is listed.
+    - In a workspace whose `simplify` setting is `decline` (GHA-70, section Workspace registry;
+      the default with `auto_ship`) there is no stop: the factory declines the suggestions itself
+      and goes on as Skip does (the same MR preparation, `skipped_at`, the suggestions listed on the
+      Merge request screen), with a `simplify_chosen` event of `choice: "declined"`, which the
+      stats do not count as your choice.
   - At most once per job: before the pass starts, the factory writes the iteration it runs on to the
     job (`simplify_iteration` in `job.json`), and a job that has it never gets another pass, whether
     that run ended, failed, was cancelled, or the job moved on (`sf say`) while it ran. A runner that
@@ -3179,6 +3187,14 @@ Every state change a job may make, by the step of `src/execution/` (the parts of
 that makes it (SF-088): `JOB_TRANSITIONS` in `src/jobs.ts`, checked before each change is written;
 any other is refused with `illegal_transition`.
 
+`shipping` (GHA-70, section [Auto-ship](#auto-ship)): `sf serve` pushes the branch of a Clean job,
+opens its pull request and waits for a person to merge it. Its traits are `idle` and `past_reviews`
+only: it is not running (the run queue's `max_running` does not count it; a workspace's own
+`max_running` does), not active, not notified, not restartable and not terminal. It is reached by
+`ship` from `preparing_mr`, leaves by `ship` to `needs_human` (a step's stop) and by `shipped` to
+`pushed` (the merge seen), comes back by `ship` from `needs_human` (Retry, an ignored issue change),
+and `abort` takes it like any non-terminal state. A hand-over step is never cut off in it.
+
 <!-- transitions:start -->
 | From | To | Action |
 |---|---|---|
@@ -3215,6 +3231,7 @@ any other is refused with `illegal_transition`.
 | `needs_human` | `needs_human` | `fix` |
 | `needs_human` | `ready_for_human_review` | `repair_handover` |
 | `needs_human` | `preparing_mr` | `prepare_mr` |
+| `needs_human` | `shipping` | `ship` |
 | `needs_human` | `pushed` | `push` |
 | `needs_human` | `aborted` | `abort` |
 | `paused` | `working` | `resume` |
@@ -3260,7 +3277,11 @@ any other is refused with `illegal_transition`.
 | `preparing_mr` | `ready_for_human_review` | `repair_handover` |
 | `preparing_mr` | `ready_for_human_review` | `ready` |
 | `preparing_mr` | `handed_over` | `ready` |
+| `preparing_mr` | `shipping` | `ship` |
 | `preparing_mr` | `aborted` | `abort` |
+| `shipping` | `needs_human` | `ship` |
+| `shipping` | `pushed` | `shipped` |
+| `shipping` | `aborted` | `abort` |
 | `aborted` | `needs_human` | `repair_handover` |
 | `aborted` | `ready_for_human_review` | `repair_handover` |
 <!-- transitions:end -->
@@ -7239,13 +7260,23 @@ label makes the file invalid (`registry_invalid`, naming the path). The file kee
 (the defaults are filled in on reading only). The repository is the checkout's `origin` on
 `github.com`, read through `SF_GITHUB_TOKEN` (section Environment); the state labels and the
 comments the factory writes on an issue are below ([GitHub feedback](#github-feedback)). Edit the file to set it (the Edit keeps it); it is read at each use. An older factory
-refuses a registry with the key as invalid. The optional `rules_skip` (SF-059: a list of globs) names the
+refuses a registry with the key as invalid. The optional `auto_ship` (GHA-70: `true` or `false`,
+absent is `false`, any other value makes the file invalid) ships a Clean job without you: `sf serve`
+pushes its branch, opens its pull request and waits for a person to merge it (section
+[Auto-ship](#auto-ship)). It needs the GitHub task source: `auto_ship: true` on a workspace without
+`task_source` makes the file invalid (`registry_invalid`, naming the workspace and saying auto-ship
+needs the GitHub task source). The optional `simplify` (GHA-70: `"offer"` or `"decline"`, any
+other value makes the file invalid) decides what becomes of the simplification pass's suggestions:
+`offer` stops the job for you (`simplify_offered`), `decline` lists them on the Merge request
+screen and goes on to MR preparation by itself. Absent, it is `decline` in a workspace with
+`auto_ship` and `offer` in every other one; any workspace may set it. Edit the file to set either
+(the Edit keeps them); each is read at its use. The optional `rules_skip` (SF-059: a list of globs) names the
 repository rule files not given to the agents (section Coding rules); edit the file to set it.
 The optional `description`, `app` and `digest: {track, my_work}`, and the top-level `digest`
 settings, are the morning digest's (SF-103, section Morning digest); the optional top-level
 `explain: {on, language, model}` is the stop explanations' (SF-106, section Stop explanations). The Workspaces drawer's Edit
 changes an existing workspace's path, description, app, hand-over, colour, label and digest switches (the
-name stays; `work_checkout`, `rules_skip`, `guard`, `test_command`, `last_review_skill`, `notify`, `auto_queue`, `auto_planner`, `issue_import` and `task_source` are kept): its body has every field, `""` removes the
+name stays; `work_checkout`, `rules_skip`, `guard`, `test_command`, `last_review_skill`, `notify`, `auto_queue`, `auto_planner`, `issue_import`, `task_source`, `auto_ship` and `simplify` are kept): its body has every field, `""` removes the
 description, the app and the label, `"default"` the handoff, `"auto"` the color, and a body without
 `label` keeps the label; the path is checked as Add checks it, and a path change while the workspace has a live job is `workspace_busy`.
 
@@ -7345,6 +7376,54 @@ the source's cache, before the review starts. MR preparation's turns are not rea
   `{accepted: [fingerprint…], withdrawn_accepted: ["closed" | "unlabelled"…], pending: null |
   {kind: "changed", fingerprint, title, body, text, diff, read_at} | {kind: "withdrawn", reason,
   read_at}}`, written atomically and read strictly (`issue_changes_invalid`); without it, all is empty.
+
+## Auto-ship
+
+In a workspace with `"auto_ship": true` (GHA-70, section Workspace registry; only with the GitHub
+task source) a Clean job is published without you (`src/execution/ship-steps.ts`,
+`src/ship-state.ts`). **Merging stays yours**: the factory never merges the pull request here; it
+waits for a person to merge it on GitHub (a later CI gate will take that step).
+
+- **Taking the path.** At the end of MR preparation, where a job would be handed over or wait in
+  `ready_for_human_review`, a job of a workspace with `auto_ship` (as the registry says then) goes
+  to `shipping` instead (action `ship`), with the same notification, unless it was ever handed
+  over to your checkout (a quick fix from `handed_over`, or a `handover` event `handed_over` in its
+  events): those take today's path. `handoff` and `SF_HANDOFF` are not read on this path, and the
+  checkout is never touched. Every other job takes today's path unchanged.
+- **Who drives it.** `sf serve`, one drive per job, every step under the operation lock with the
+  job read again (a job no longer `shipping`, or another job of the ticket, ends the drive).
+  `ship.json` in the job directory records the step (`push`, `open_pr`, `wait`, `done`), its
+  status (`pending`, or `started`, written before the step's call to Git or GitHub), the prepared
+  commit, the pushed commit, the pull request `{number, url}`, when the path began, the step's last
+  write and the last error of a step tried again.
+- **push.** Before every push attempt (one taken on again after a restart too) the issue is read
+  live and checked as at a turn's end (section Issue changes during a job); a job without its
+  frozen Task (`source.json`) is refused with `ship_failed`, never taken as checked. An edit stops the job with `issue_changed`, a close or a lost ready label with
+  `issue_withdrawn`, and nothing is pushed; *Ignore the edit* (or *Go on*) takes the job back to
+  this step, *Use the new text* is the Fix round as always (the next Clean ships again). A failed
+  read never publishes: it is recorded and tried again every 2 minutes, and still failing 30
+  minutes after the step began stops the job with `ship_failed`. Then the checks approve runs
+  before a push (the ticket it builds on merged, the MR text the prepared commit's message, the
+  guard on exactly that commit) and the push of the prepared commit; a refusal or a failed push
+  stops the job with `ship_failed` and its message.
+- **open_pr.** The open pull request of the branch, or a new one, whose body ends with
+  `Closes #<n>` (the issue's number; `sf mr create` of a GitHub job adds the line too). The job's
+  `mr` is recorded (a `merge_request` event), the issue gets the in-review label and a comment with
+  the link (GitHub feedback), and the worktree is removed as after approve's push. A failure stops
+  the job with `ship_failed`.
+- **wait.** Every 2 minutes the pull request's state: open waits; merged moves the job to `pushed`
+  (action `shipped`) with `mr.state: merged` and its merge commit, and the issue's claim is
+  finished, so the next ticket may start; closed without a merge stops the job with `pr_closed`
+  (Restart or Abort). A failed read is logged and the next poll reads again.
+- **A restart of `sf serve`** drives every `shipping` job from its `ship.json`: a push reads the
+  issue again and pushes the same commit again (nothing when it is already on origin), a pull
+  request step finds the open one instead of opening a second (one the job already records is kept
+  and polled, whether it was closed or merged meanwhile), and the wait polls.
+- **The stops.** `ship_failed` (an error: Retry takes the step it stopped at on again, its last
+  error cleared; Abort) and `pr_closed` (a decision: Restart, Abort). Aborting a `shipping` job
+  leaves the pushed branch and the pull request as they are.
+- **Limits.** A `shipping` job counts against its workspace's own `max_running` until its pull
+  request is merged, never against the run queue's global limit.
 
 ## Norms
 

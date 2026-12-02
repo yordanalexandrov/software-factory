@@ -202,6 +202,7 @@ async function serve(options: { tunnel?: 'off' } = {}): Promise<{ dashboard: URL
     notify(job, from, lines);
     dashboard?.onStateChange(job, from);
     reschedule(job, from);
+    execution.kickShipping(job); // a job sf serve itself moved to shipping (a Retry) is driven
   };
   const tests = testHooks();
   // The Archive of a job whose Task file is active archives the Task file too, through Setup (below).
@@ -386,6 +387,8 @@ async function serve(options: { tunnel?: 'off' } = {}): Promise<{ dashboard: URL
     execution.afterJobChange(job, from).catch((error: unknown) => console.error(error));
     reschedule(job, from);
   });
+  // The auto-ship path of every shipping job goes on from its ship.json (a restart in any step).
+  execution.resumeShipping().catch((error: unknown) => console.error(error));
   execution.handOverLocked().catch((error: unknown) => console.error(error));
   scheduling = true;
   void runQueue.schedule();

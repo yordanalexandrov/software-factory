@@ -234,9 +234,10 @@ test('the derived lists: settleCodes, codesWith and the Execution\'s constants a
   assert.deepEqual(codesWith('limit'), ['iteration_limit']);
   assert.deepEqual(codesWithAction('accept'), ['gate_rounds', 'gate_budget', 'gate_failed', 'review_churn', 'review_disputed', 'iteration_limit', 'simplify_offered', 'tests_failed', 'tests_unavailable']);
   // sf retry takes every code of a row with Retry, aliases included, and only those, in the order
-  // it has always named them.
+  // it has always named them; ship_failed's Retry is the auto-ship path's own.
   assert.deepEqual(MR_RETRY_CODES, ['fetch_failed', 'mr_serve_restarted', 'mr_interrupted', 'mr_commit_failed', 'mr_rebase_failed', 'mr_failed', 'guard_hit', 'guard_terms_invalid', 'guard_failed', 'tests_unavailable', 'builds_on_not_ready']);
-  assert.deepEqual([...MR_RETRY_CODES].sort(), STOP_CODES.filter((code) => STOPS[code].actions.some((candidate) => candidate.id === 'retry')).flatMap((code) => [code, ...STOPS[code].aliases]).sort());
+  assert.deepEqual([...MR_RETRY_CODES, 'ship_failed'].sort(), STOP_CODES.filter((code) => STOPS[code].actions.some((candidate) => candidate.id === 'retry')).flatMap((code) => [code, ...STOPS[code].aliases]).sort());
+  assert.equal(reason(stopped('ship_failed'), 'retry'), '');
   for (const code of MR_RETRY_CODES) {
     assert.equal(reason(stopped(code), 'retry'), '', code);
   }

@@ -15,6 +15,7 @@ type JobState =
   | 'ready_for_human_review'
   | 'handed_over'
   | 'preparing_mr'
+  | 'shipping'
   | 'pushed'
   | 'aborted'
   | 'failed';

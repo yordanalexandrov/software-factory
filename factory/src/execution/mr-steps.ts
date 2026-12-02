@@ -31,6 +31,7 @@ import { implementerQuestion } from '../question-stop.js';
 import { taskSourceFor } from '../task-source.js';
 import { checksLine, TEST_CODES } from '../test-command.js';
 import { withoutQuickFix } from '../quick-fix.js';
+import { newShip, takesShipPath, withCloses, writeShip } from '../ship-state.js';
 import { removeWorktree } from '../worktree.js';
 import type { RunnerRequest } from '../runner.js';
 import type { JobStorePort, LivePort, LockPort, NoticePort, RunnerPort, SettingsPort, StopPort } from './ports.js';
@@ -344,7 +345,9 @@ export class MrPart {
     await this.#peers.reviews.startReview(await this.#store.transition(published, 'awaiting_review', 'mr_turn_end', undefined, [notificationLine(changes)]));
   }
 
-  // The branch holds the one commit on top of the target. With hand-over on (the workspace's
+  // The branch holds the one commit on top of the target. In a workspace with auto_ship (and the
+  // GitHub task source) a job never handed over takes the ship path instead (shipping, ship.json);
+  // hand-over is not read then. Otherwise, with hand-over on (the workspace's
   // handoff in workspaces.json, else SF_HANDOFF) the factory hands it over to the workspace's
   // checkout at once (handed_over); a refusal leaves it in ready_for_human_review with the reason
   // (handoff_skipped), and so do hand-over off, naming the setting, and a change to a file the
@@ -357,9 +360,17 @@ export class MrPart {
     await endSession(this.#sessions.live, `${job.workspace}/${job.ticket}`);
     const lines = [content.title, notificationLine((await this.#peers.status.lastFiles(job)) ?? [])];
     let ready: Job = { ...withoutQuickFix(job), base_commit: job.target_commit, prepared_commit: tip };
+    // Auto-ship (src/execution/ship-steps.ts): a job never handed over, of a workspace with auto_ship as it resolves now.
+    const current = await this.#settings.resolve(job.workspace).catch(() => undefined);
+    if (await takesShipPath(this.#store.jobs, job, current)) {
+      await writeShip(this.#store.jobs, job.workspace, job.ticket, newShip(tip));
+      // from: preparing_mr (mrIdle)
+      await this.#store.transition(ready, 'shipping', 'ship', undefined, lines);
+      return;
+    }
     // The registry as it is now (its handoff may have changed while the job ran); when it cannot be
     // read, the setting from the job's start (the hand-over then answers the checkout's problem).
-    const own = (await this.#settings.resolve(job.workspace).catch(() => workspace)).handoff;
+    const own = (current ?? workspace).handoff;
     const skip = job.quick_fix?.from === 'handed_over' ? undefined
       : handoffOffNotice(own, this.#settings.config.handoff, job.ticket) ?? (await handoffSensitive(cwd, job.target_commit!, tip, this.#settings.config.sensitivePaths));
     if (skip !== undefined) {
@@ -414,6 +425,14 @@ export class MrPart {
       return this.approve(workspaceName, ticket, false);
     }
     return this.#peers.control.request(workspaceName, ticket, { kind: 'retry' }) as Promise<{ state: JobState; iteration: number; branch: string }>;
+  }
+
+  // The checks approve runs before the push of commit, for the auto-ship path's push
+  // (src/execution/ship-steps.ts): the ticket it builds on merged, the MR text commit's message, the guard on exactly commit.
+  async checkPush(job: Job, workspace: Workspace, commit: string): Promise<void> {
+    await this.#checkBuildsOnMerged(job, workspace.workCheckout);
+    await this.#checkMrText(job, workspace, workspace.workCheckout, commit);
+    await this.#checkGuard(job, workspace, commit);
   }
 
   // sf retry needs needs_human with one of MR_RETRY_CODES, the worktree, no prepared commit and no
@@ -861,7 +880,7 @@ export class MrPart {
     let failure: { code: string; message: string } | undefined;
     if (open !== undefined) {
       try {
-        opened = await this.#openMr(job, open.forge, open.content);
+        opened = await this.openMr(job, open.forge, open.content);
       } catch (error) {
         failure = mrFailure(error);
       }
@@ -915,8 +934,10 @@ export class MrPart {
     return forge;
   }
 
-  async #openMr(job: Job, forge: Forge, content: MrContent): Promise<JobMr & { reused: boolean }> {
-    const opened = await forge.open({ branch: pushedBranch(job), base: job.base, title: content.title, body: content.body });
+  // The open merge request of the job's branch, or a new one; a GitHub issue's job closes its issue with it (withCloses).
+  async openMr(job: Job, forge: Forge, content: MrContent): Promise<JobMr & { reused: boolean }> {
+    const body = await withCloses(this.#store.jobs, job, content.body);
+    const opened = await forge.open({ branch: pushedBranch(job), base: job.base, title: content.title, body });
     return { host: forge.kind, number: opened.number, url: opened.url, state: opened.state, reused: opened.reused };
   }
 
@@ -958,7 +979,7 @@ export class MrPart {
         return this.#approve(job, workspace, false, { forge, content });
       }
       await this.#checkGuard(job, workspace, undefined);
-      const opened = await this.#openMr(job, forge, content);
+      const opened = await this.openMr(job, forge, content);
       const next: Job = { ...job, mr: { host: opened.host, number: opened.number, url: opened.url, state: opened.state } };
       await this.#store.jobs.write(next);
       await this.#mrEvent(next, opened.reused ? 'reused' : 'created');

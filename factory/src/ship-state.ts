@@ -1,0 +1,147 @@
+// ship.json in a job directory: where the auto-ship path of a job stands (src/execution/ship-steps.ts).
+// The path's steps run in order: push (the prepared commit to origin), open_pr (the pull request),
+// wait (for a person to merge it), done. Each step's external call is recorded before it is made
+// (status started) and the next step's pending after it, so a restart of sf serve neither skips nor
+// doubles one: a started push is pushed again (the same commit, a no-op when already there), a
+// started open_pr finds the open pull request before it creates one. Strictly parsed; written
+// atomically. A job without the file never took the path.
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import * as z from 'zod/v4';
+import { writeFileAtomic } from './atomic.js';
+import { FactoryError } from './errors.js';
+import { readJobSource } from './job-source.js';
+import { type Job, type JobStore, now } from './jobs.js';
+import type { Workspace } from './registry.js';
+
+export const SHIP_FILE = 'ship.json';
+// The stops of the path: a step that failed (Retry takes it on again), and a pull request closed
+// without its merge (Restart or Abort).
+export const SHIP_FAILED = 'ship_failed';
+export const PR_CLOSED = 'pr_closed';
+export const SHIP_STEPS = ['push', 'open_pr', 'wait', 'done'] as const;
+export type ShipStep = (typeof SHIP_STEPS)[number];
+
+const timestamp = z.iso.datetime();
+const commit = z.string().regex(/^[0-9a-f]{40,64}$/);
+const shipSchema = z.strictObject({
+  step: z.enum(SHIP_STEPS),
+  // pending: the step's external call was not made yet; started: it was written before the call.
+  status: z.enum(['pending', 'started']),
+  // The commit the path pushes: the branch tip prepared at Clean.
+  prepared_commit: commit,
+  // The commit pushed; null until the push succeeded.
+  pushed_sha: commit.nullable(),
+  // The pull request once opened (or found open for the branch).
+  pr: z.strictObject({ number: z.number().int().min(1), url: z.string().min(1) }).nullable(),
+  // When the path began, and the current step's last write.
+  started_at: timestamp,
+  step_at: timestamp,
+  // The last failure of a step that is tried again (a failed issue read, a failed poll); null otherwise.
+  last_error: z.strictObject({ code: z.string().min(1), message: z.string(), at: timestamp }).nullable(),
+});
+export type ShipRecord = z.infer<typeof shipSchema>;
+
+const shipPath = (jobs: Pick<JobStore, 'dir'>, workspace: string, ticket: string): string => join(jobs.dir(workspace, ticket), SHIP_FILE);
+
+// The job's ship.json; undefined when there is none. An invalid file is ship_invalid.
+export async function readShip(jobs: Pick<JobStore, 'dir'>, workspace: string, ticket: string): Promise<ShipRecord | undefined> {
+  let text: string;
+  try {
+    text = await readFile(shipPath(jobs, workspace, ticket), 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return undefined;
+    }
+    throw error;
+  }
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch { // not JSON: reported as ship_invalid
+    throw new FactoryError('ship_invalid', `${SHIP_FILE} of the job is not valid JSON.`);
+  }
+  const parsed = shipSchema.safeParse(data);
+  if (!parsed.success) {
+    throw new FactoryError('ship_invalid', `${SHIP_FILE} of the job is invalid.`);
+  }
+  return parsed.data;
+}
+
+// Replaces the job's ship.json, whose directory must exist; a record the schema refuses is ship_invalid.
+export async function writeShip(jobs: Pick<JobStore, 'dir'>, workspace: string, ticket: string, record: ShipRecord): Promise<void> {
+  const parsed = shipSchema.safeParse(record);
+  if (!parsed.success) {
+    throw new FactoryError('ship_invalid', `The ${SHIP_FILE} record to write is invalid.`);
+  }
+  await writeFileAtomic(shipPath(jobs, workspace, ticket), Buffer.from(`${JSON.stringify(parsed.data, null, 2)}\n`, 'utf8'));
+}
+
+// The lines of the job's events.jsonl that hold every one of marks, parsed; a missing log has none,
+// and a line cut off by a crash is passed over.
+async function eventLines(jobs: Pick<JobStore, 'eventsPath'>, workspace: string, ticket: string, marks: string[]): Promise<Array<Record<string, unknown>>> {
+  let text: string;
+  try {
+    text = await readFile(jobs.eventsPath(workspace, ticket), 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return [];
+    }
+    throw error;
+  }
+  const records: Array<Record<string, unknown>> = [];
+  for (const line of text.split('\n')) {
+    if (line === '' || !marks.every((mark) => line.includes(mark))) {
+      continue;
+    }
+    try {
+      const record: unknown = JSON.parse(line);
+      if (typeof record === 'object' && record !== null) {
+        records.push(record as Record<string, unknown>);
+      }
+    } catch { // a line cut off by a crash
+      continue;
+    }
+  }
+  return records;
+}
+
+// The record of a job that takes the path at Clean: the push step pending, of the branch tip.
+export function newShip(prepared: string): ShipRecord {
+  const at = now();
+  return { step: 'push', status: 'pending', prepared_commit: prepared, pushed_sha: null, pr: null, started_at: at, step_at: at, last_error: null };
+}
+
+// Whether a job at the end of MR preparation takes the auto-ship path: its workspace (as it resolves
+// now; undefined when it cannot be resolved, which ships nothing) has auto_ship and the GitHub task
+// source, and the job was never handed over to the user's checkout (a quick fix from handed_over, or
+// a handover event handed_over): the user had that change, so it takes today's path.
+export async function takesShipPath(jobs: Pick<JobStore, 'eventsPath'>, job: Job, workspace: Workspace | undefined): Promise<boolean> {
+  return workspace?.autoShip === true && workspace.taskSource !== undefined && job.quick_fix?.from !== 'handed_over'
+    && !(await everHandedOver(jobs, job.workspace, job.ticket));
+}
+
+// The body of a merge request of the job: a GitHub issue's job (its source.json) closes its issue
+// with it, by a last line "Closes #<n>" when the body has none.
+export async function withCloses(jobs: Pick<JobStore, 'dir'>, job: Job, body: string): Promise<string> {
+  const source = await readJobSource(jobs.dir(job.workspace, job.ticket));
+  const closes = source === undefined ? undefined : `Closes #${source.issue}`;
+  if (closes === undefined || new RegExp(`(^|\\s)${closes}(?!\\d)`, 'i').test(body)) {
+    return body;
+  }
+  return `${body.trimEnd()}${body.trim() === '' ? '' : '\n\n'}${closes}`;
+}
+
+// Whether the job's events hold a hand-over to the user's checkout (a handover event with action
+// handed_over): such a job never ships by itself, the user had its change.
+export async function everHandedOver(jobs: Pick<JobStore, 'eventsPath'>, workspace: string, ticket: string): Promise<boolean> {
+  return (await eventLines(jobs, workspace, ticket, ['"handover"', '"handed_over"'])).some((record) => record.type === 'handover' && record.action === 'handed_over');
+}
+
+// The job's last state change as its events record it ({from, to}); undefined without one.
+export async function lastStateChange(jobs: Pick<JobStore, 'eventsPath'>, workspace: string, ticket: string): Promise<{ from: string | null; to: string } | undefined> {
+  const changes = (await eventLines(jobs, workspace, ticket, ['"state":{'])).map((record) => record.state)
+    .filter((state): state is { from: string | null; to: string } => typeof state === 'object' && state !== null && typeof (state as { to?: unknown }).to === 'string');
+  const last = changes.at(-1);
+  return last === undefined ? undefined : { from: last.from ?? null, to: last.to };
+}

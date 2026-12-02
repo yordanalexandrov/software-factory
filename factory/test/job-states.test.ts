@@ -17,14 +17,14 @@ const SETS: readonly [string, readonly JobState[], readonly JobState[]][] = [
   ['stops.ts SAY_STATES, turns.ts checkSay', statesWith('sayable'), ['working', 'awaiting_review', 'needs_human', 'ready_for_human_review', 'handed_over']],
   ['stops.ts RESUME_STATES', statesWith('resumable'), ['paused', 'waiting_limit']],
   ['NOTIFIED_STATES', NOTIFIED_STATES, ['ready_for_human_review', 'handed_over', 'needs_human', 'paused', 'waiting_limit', 'pushed', 'failed']],
-  ['update.ts IDLE_STATES', statesWith('idle'), ['needs_human', 'ready_for_human_review', 'handed_over', 'paused', 'waiting_limit', 'failed', 'aborted', 'pushed']],
+  ['update.ts IDLE_STATES', statesWith('idle'), ['needs_human', 'ready_for_human_review', 'handed_over', 'paused', 'waiting_limit', 'shipping', 'failed', 'aborted', 'pushed']],
   ['update.ts BUSY_STATES', statesWith('busy'), ['working', 'awaiting_review', 'starting', 'preparing_mr']],
   ['stats.ts WAITING_STATES', statesWith('waiting'), ['needs_human', 'ready_for_human_review', 'handed_over']],
   ['stats.ts READY_STATES', statesWith('ready'), ['ready_for_human_review', 'handed_over']],
   ['stats.ts DELIVERED_STATES', statesWith('delivered'), ['pushed', 'handed_over']],
   ['RUNNER_STATES', RUNNER_STATES, ['working', 'awaiting_review', 'preparing_mr']],
   ['handover-steps.ts SANDBOXED_STATES', statesWith('sandboxed'), ['working', 'awaiting_review', 'preparing_mr']],
-  ['live-smoke.ts PAST_REVIEWS', statesWith('past_reviews'), ['preparing_mr', 'ready_for_human_review', 'pushed']],
+  ['live-smoke.ts PAST_REVIEWS', statesWith('past_reviews'), ['preparing_mr', 'ready_for_human_review', 'shipping', 'pushed']],
   ['live-smoke.ts STOPPED', statesWith('stopped'), ['needs_human', 'failed', 'aborted']],
 ];
 

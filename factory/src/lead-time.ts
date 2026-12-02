@@ -11,10 +11,11 @@ export type LeadPart = 'working' | 'waiting_for_user' | 'in_user_hands' | 'parke
 
 // The states of each part. The terminal states (pushed, aborted, failed) end the clock and are in
 // none; a state of no part (a name this factory does not know) counts nowhere. Not the `waiting`
-// trait of src/jobs.ts: a handed_over job is in the user's hands, apart from the waits for the user.
+// trait of src/jobs.ts: a handed_over job is in the user's hands, apart from the waits for the user;
+// a shipping job's pull request waits for a person to merge it.
 export const LEAD_PARTS: Readonly<Record<LeadPart, readonly JobState[]>> = Object.freeze({
   working: ['starting', 'working', 'awaiting_review', 'preparing_mr'],
-  waiting_for_user: ['needs_human', 'ready_for_human_review'],
+  waiting_for_user: ['needs_human', 'ready_for_human_review', 'shipping'],
   in_user_hands: ['handed_over'],
   parked: ['paused', 'waiting_limit'],
 });
