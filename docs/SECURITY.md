@@ -312,6 +312,41 @@ either yet.
 - **Checked on every update.** `sf smoke` runs the sandbox and gate probes. A probe that gets
   through fails the smoke.
 
+## Autonomous publishing (GitHub autopilot)
+
+Everywhere else a person approves every push, pull request and merge. In a workspace with the
+GitHub autopilot the factory does all three alone: **it merges into your default branch without a
+person.** The guide's [GitHub autopilot](guide/github-autopilot.md) page says how to set it up.
+
+- **Off by default.** Only a workspace whose registry entry sets `auto_ship` (which needs the
+  GitHub issues task source, `task_source`) publishes alone. Every other workspace still needs a
+  person for every push, pull request and merge.
+- **What the factory then does alone**: pushes the job's branch, opens the pull request, writes
+  labels and comments on that repository's issues, merges the pull request and deletes its branch.
+  Never another repository, never a force push, never an issue's title or body.
+- **What stands in for the person**:
+  - an issue counts only when its author has write access to the repository and it carries the
+    ready label (`ready-for-agent`);
+  - only the issue's title and body are the Task, never its comments;
+  - the Task check of that text, bound to it by its fingerprint (an edit stops the job);
+  - the reviewers, as for every job;
+  - CI on the exact pushed commit, with the base's required checks;
+  - the workspace's merge check;
+  - the merge pinned to that commit (`sha`), so a branch that moved is refused, not merged.
+- **What stays open**:
+  - anyone with write access to the repository starts work by adding a label;
+  - the issue's text is people's words: it is marked as data, but the agents still read it and
+    can be swayed by it;
+  - a failed check's log is CI output written by the code under test; it reaches the Implementer
+    redacted, at most 16 KB, inside a marker, still as text an agent reads;
+  - `"ci": "none"` merges with no CI at all;
+  - without branch protection only the factory's own checks gate the merge;
+  - the token can merge and write issues: make it fine-grained, on the one repository, with the
+    permissions the guide lists (Pull requests read and write, Contents read and write, Checks
+    read, Issues read and write, Commit statuses read, Actions read, Administration read).
+- **What you should do**: protect the default branch with required checks; keep the ready label
+  for people with write access; read the guide's page before you turn it on.
+
 ## Open
 
 - **A quick fix's lines reach the merge request read by no reviewer but you.** Within its bound
@@ -339,15 +374,18 @@ either yet.
 - **The factory itself runs as you,** outside any sandbox: fetch, commit, push, the merge request,
   and, after a merge it made, the deletion of that job's pushed branch on the host.
   That is why every change goes through a pull or merge request, and product repositories are
-  never pushed without your go. The one exception is a workspace you set to `auto_ship`, next.
+  never pushed without your go. With auto-ship it also merges without your go (see
+  [Autonomous publishing](#autonomous-publishing-github-autopilot)): the one exception is a
+  workspace you set to `auto_ship`, next.
 - **With `auto_ship`, the factory publishes and merges without you.** Once the reviewers say
   Clean, its branch is pushed and the pull request is opened on GitHub, through your Git setup for
   `origin` and `SF_GITHUB_TOKEN`, with no person reading the change first; once its CI passed, the
   pull request is merged into the base and its branch deleted, again with no person. What reaches
   the base is what the reviewers, the guard and the repository's own CI passed; a finding they
   missed is merged. A repository with weak or no CI is guarded only by the reviewers, and with
-  `"ci": "none"` by nothing more. The token needs Contents write (merge, branch deletion), and for
-  the CI reads Commit statuses read and Administration read (the branch protection). Leave
+  `"ci": "none"` by nothing more. The token needs Contents write (merge, branch deletion), Issues
+  read and write (the labels and comments), and for the CI reads Commit statuses read, Actions read
+  and Administration read (the branch protection). Leave
   `auto_ship` off for a repository whose changes must not land before you have read them, such as
   a company repository. Aborting a shipping job leaves its pushed branch and pull request as they
   are, and a merge already done stays.

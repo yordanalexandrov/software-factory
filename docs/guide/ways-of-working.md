@@ -2,7 +2,7 @@
 
 This page gives end-to-end recipes, each a numbered walkthrough from an idea to a merged change:
 alone on a product repository, several tickets through the queue, with a coordinating Claude Code
-session, with ChatGPT, and in a team.
+session, with ChatGPT, in a team, and planning in GitHub issues.
 
 All recipes assume the factory is installed and `sf serve` runs ([Install](install.md)).
 
@@ -196,5 +196,13 @@ factory (`npm run setup`), and, if they plan with ChatGPT, their own tunnel and 
 - locking a ticket: two colleagues who start the same ticket create the same branch name, and the
   second push collides; agree who takes which ticket;
 - Jira or another tracker: the ticket key is a name, nothing more.
+
+## 6. Planning in GitHub
+
+For a repository on GitHub you can plan in its issues instead of Task files and let the factory
+merge by itself: write each issue's title and body as the Task, set "blocked by" for the order, add
+`ready-for-agent`, and the factory implements, opens the pull request, waits for CI and merges, one
+issue after another. Setting it up, writing issues it accepts and answering its stops:
+[The GitHub autopilot](github-autopilot.md).
 
 Next: back to the [guide's start](README.md).

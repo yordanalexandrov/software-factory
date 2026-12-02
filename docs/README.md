@@ -8,7 +8,7 @@ The index of `docs/`. Start with the [user guide](guide/README.md).
 | [adr/](adr/) | Architecture decision records since SF-011; each one's `status` says whether it still holds |
 | [design/SF-011-factory.md](design/SF-011-factory.md) | The SF-011 design of the factory (historical) |
 | [design/SF-036-reviewers.md](design/SF-036-reviewers.md) | The SF-036 design of the reviewers and factory-owned Git (historical) |
-| [design/github-autopilot.md](design/github-autopilot.md) | The GitHub autopilot design: issues as the live task source, auto-ship with CI (draft) |
+| [design/github-autopilot.md](design/github-autopilot.md) | The GitHub autopilot design: issues as the live task source, auto-ship with CI (implemented) |
 | [design/dashboard-v3/](design/dashboard-v3/README.md) | The dashboard's design reference: the prototype every dashboard ticket implements |
 | [SECURITY.md](SECURITY.md) | The state of security in plain words: what is protected, what is open, when it was last checked |
 | [audits/](audits/README.md) | The independent audits of the factory and what came of each |
@@ -38,8 +38,9 @@ ignored `.software-factory/` directory, not in version control.
 
 ## Known gaps
 
-- **Jira:** not integrated. The ticket key names the Task file, the job and the branch, nothing
-  more.
+- **Jira:** not a live source. The ticket key names the Task file, the job and the branch; a
+  Jira issue can only be imported into a ticket's request. GitHub issues are the one live task
+  source ([the GitHub autopilot](guide/github-autopilot.md)).
 - **Git hosts:** GitHub and GitLab only, for the merge request actions (`sf mr create`,
   `sf mr merge`, `sf mr status`); on any other host the factory only pushes, and you open the
   merge request yourself.

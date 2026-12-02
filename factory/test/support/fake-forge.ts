@@ -5,8 +5,16 @@
 // a route fail with a status, and give a GET path a list of the host's own entries (lists),
 // answered page by page (page, per_page). How far the branches are
 // behind (behind) answers GitHub's compare and GitLab's diverged_commits_count, as the hosts document them.
-import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
+// GHA-100: with a bare origin (FakeForgeOptions) the pull requests' heads are origin's branches and
+// the merge merges there for real; a scripted CI per SHA (ciScript); and startGithubHost, the whole
+// fake GitHub of the autopilot behind one address, with requests it can hold (GithubHost.hold).
+import { execFileSync } from 'node:child_process';
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { createServer, type IncomingHttpHeaders, request, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { join } from 'node:path';
+import { type FakeGithub, startFakeGithub } from './fake-github.js';
+import { type FakeIssueHost, startFakeIssueHost } from './fake-issue-host.js';
 
 export interface Recorded {
   method: string;
@@ -73,16 +81,88 @@ export interface FakeForge {
   // GHA-90: the log of an Actions job by its id. GET .../actions/jobs/<id>/logs answers 302 to
   // <url>/logs/<id>, which serves it as text (404 when there is none); both requests are recorded.
   logs: Record<number, string>;
+  // GHA-100: the check runs a SHA shows at its read-th read of check-runs (1 for the first), when
+  // runsBySha has none for it. With an origin it defaults to one run in progress at the first read
+  // and successful after (originCi); without one it is unset and checkRuns answers as before.
+  ciScript?: (sha: string, read: number) => unknown[];
+  // How many times each SHA's check runs were read.
+  ciReads: Record<string, number>;
+  // The issues a merged pull request closed as completed ("Closes #<n>" in its body), in order.
+  closed: number[];
   close(): Promise<void>;
+}
+
+// GHA-100: what a fake GitHub host does beyond its routes. origin: a bare repository whose branches
+// are the pull requests' heads, read at each request (headOfBranch and behindOf from it), and in which
+// the merge route merges for real: git merge-tree --write-tree of the base and the head, commit-tree
+// with both as parents, update-ref of the base against its old value (a conflict answers mergeable
+// false, dirty, and a 405). closeIssue: called for each "Closes #<n>" of a pull request merged here.
+export interface FakeForgeOptions {
+  origin?: string;
+  closeIssue?: (number: number) => void;
 }
 
 const MERGE_SHA = 'c'.repeat(40);
 const HEAD_SHA = 'd'.repeat(40);
+const GIT_IDENTITY = { GIT_AUTHOR_NAME: 'GitHub', GIT_AUTHOR_EMAIL: 'noreply@github.com', GIT_COMMITTER_NAME: 'GitHub', GIT_COMMITTER_EMAIL: 'noreply@github.com' };
 
-export async function startFakeForge(kind: 'github' | 'gitlab', repoPath: string): Promise<FakeForge> {
+// Git in the bare origin: its exit code and its output trimmed.
+function originGit(origin: string, args: string[]): { code: number; out: string } {
+  try {
+    return { code: 0, out: execFileSync('git', args, { cwd: origin, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, ...GIT_IDENTITY } }).trim() };
+  } catch (error) {
+    const failed = error as { status?: number; stdout?: string };
+    return { code: failed.status ?? 128, out: (failed.stdout ?? '').trim() };
+  }
+}
+
+// The commit of a branch in the bare origin, or undefined.
+export function branchOf(origin: string, branch: string): string | undefined {
+  const found = originGit(origin, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]);
+  return found.code === 0 && found.out !== '' ? found.out : undefined;
+}
+
+// A check run as GitHub gives it: an Actions job of that id, in progress or completed.
+export const checkRun = (id: number, name: string, state: 'in_progress' | 'success' | 'failure'): Record<string, unknown> => ({
+  id, name, status: state === 'in_progress' ? 'in_progress' : 'completed', conclusion: state === 'in_progress' ? null : state, app: { slug: 'github-actions' },
+  html_url: `https://github.com/acme/app/actions/runs/1/job/${id}`,
+});
+
+// The default CI with an origin: one run in progress at a SHA's first read, successful after.
+export const originCi = (_sha: string, read: number): unknown[] => [checkRun(1, 'test', read <= 1 ? 'in_progress' : 'success')];
+
+export async function startFakeForge(kind: 'github' | 'gitlab', repoPath: string, options: FakeForgeOptions = {}): Promise<FakeForge> {
   const fake: FakeForge = {
     url: '', requests: [], mrs: [], fail: [], checkRuns: [], behind: 0, lists: {}, deleted: [], head: HEAD_SHA, runsBySha: {}, statusesBySha: {}, rulesets: [], logs: {},
+    ciReads: {}, closed: [],
     close: async () => undefined,
+  };
+  const { origin } = options;
+  if (origin !== undefined) {
+    fake.headOfBranch = (branch) => branchOf(origin, branch);
+    fake.behindOf = (base, head) => Number(originGit(origin, ['rev-list', '--count', `${head}..refs/heads/${base}`]).out || 0);
+    fake.ciScript = originCi;
+  }
+  // Whether the head merges into the base without a conflict in the origin (always without one).
+  const mergesCleanly = (mr: FakeMr, head: string): boolean => origin === undefined || originGit(origin, ['merge-tree', '--write-tree', `refs/heads/${mr.base}`, head]).code === 0;
+  // A merge in the origin: the merge commit, or undefined on a conflict or a base moved meanwhile.
+  const mergeInOrigin = (dir: string, mr: FakeMr, head: string): string | undefined => {
+    const base = branchOf(dir, mr.base);
+    const tree = originGit(dir, ['merge-tree', '--write-tree', `refs/heads/${mr.base}`, head]);
+    if (base === undefined || tree.code !== 0) {
+      return undefined;
+    }
+    const commit = originGit(dir, ['commit-tree', tree.out.split('\n')[0]!, '-p', base, '-p', head, '-m', `Merge pull request #${mr.number} from ${repoPath.split('/')[0]}/${mr.branch}`]);
+    if (commit.code !== 0 || originGit(dir, ['update-ref', `refs/heads/${mr.base}`, commit.out, base]).code !== 0) {
+      return undefined;
+    }
+    return commit.out;
+  };
+  const closeIssues = (mr: FakeMr): void => {
+    for (const match of mr.body.matchAll(/\bCloses #(\d+)\b/g)) {
+      fake.closed.push(Number(match[1]));
+      options.closeIssue?.(Number(match[1]));
+    }
   };
   const headOf = (mr: FakeMr): string => mr.head ?? fake.headOfBranch?.(mr.branch) ?? fake.head;
   const github = `/repos/${repoPath}`;
@@ -139,18 +219,27 @@ export async function startFakeForge(kind: 'github' | 'gitlab', repoPath: string
           return false;
         }
         fake.deleted.push(branch);
+        // With an origin the branch goes there too.
+        if (origin !== undefined) {
+          originGit(origin, ['update-ref', '-d', `refs/heads/${branch}`]);
+        }
         res.writeHead(204).end();
         return true;
       };
       const input = (body ?? {}) as Record<string, string>;
       const mergedAt = (mr: FakeMr): string | null => (mr.state === 'merged' ? mr.merged_at ?? new Date().toISOString() : null);
       if (kind === 'github') {
-        const pr = (mr: FakeMr) => ({
-          number: mr.number, html_url: `https://github.com/${repoPath}/pull/${mr.number}`, state: mr.state === 'open' ? 'open' : 'closed',
-          merged: mr.state === 'merged', merged_at: mergedAt(mr), draft: mr.draft,
-          mergeable: mr.mergeable, mergeable_state: mr.mergeableState, merge_commit_sha: mr.merge_commit ?? 'e'.repeat(40),
-          head: { ref: mr.branch, sha: headOf(mr) }, base: { ref: mr.base }, title: mr.title, body: mr.body,
-        });
+        const pr = (mr: FakeMr) => {
+          const head = headOf(mr);
+          // With an origin, an open pull request that conflicts with its base reads as GitHub's dirty.
+          const clean = mr.state !== 'open' || mergesCleanly(mr, head);
+          return {
+            number: mr.number, html_url: `https://github.com/${repoPath}/pull/${mr.number}`, state: mr.state === 'open' ? 'open' : 'closed',
+            merged: mr.state === 'merged', merged_at: mergedAt(mr), draft: mr.draft,
+            mergeable: clean ? mr.mergeable : false, mergeable_state: clean ? mr.mergeableState : 'dirty', merge_commit_sha: mr.merge_commit ?? 'e'.repeat(40),
+            head: { ref: mr.branch, sha: head }, base: { ref: mr.base }, title: mr.title, body: mr.body,
+          };
+        };
         if (req.method === 'GET' && path === `${github}/pulls`) {
           const head = url.searchParams.get('head');
           // state=closed: the closed and the merged ones; without it or open: the open ones.
@@ -187,10 +276,16 @@ export async function startFakeForge(kind: 'github' | 'gitlab', repoPath: string
             send(405, { message: mr.mergeableState === 'blocked' ? 'Required status check "test" is failing.' : 'Pull Request is not mergeable' });
             return;
           }
+          const merged = origin === undefined ? MERGE_SHA : mergeInOrigin(origin, mr, headOf(mr));
+          if (merged === undefined) {
+            send(405, { message: 'Pull Request is not mergeable' });
+            return;
+          }
           mr.state = 'merged';
-          mr.merge_commit = MERGE_SHA;
+          mr.merge_commit = merged;
           mr.merged_at = new Date().toISOString();
-          send(200, { sha: MERGE_SHA, merged: true, message: 'Pull Request successfully merged' });
+          closeIssues(mr);
+          send(200, { sha: merged, merged: true, message: 'Pull Request successfully merged' });
           return;
         }
         const size = Number(url.searchParams.get('per_page') ?? 30);
@@ -203,7 +298,10 @@ export async function startFakeForge(kind: 'github' | 'gitlab', repoPath: string
             send(200, paged(fake.statusesBySha[sha] ?? []));
             return;
           }
-          const runs = fake.runsBySha[sha] ?? (fake.mrs.some((entry) => headOf(entry) === sha) || sha === fake.head ? fake.checkRuns : []);
+          fake.ciReads[sha] = (fake.ciReads[sha] ?? 0) + 1;
+          const runs = fake.runsBySha[sha]
+            ?? (fake.ciScript !== undefined ? fake.ciScript(sha, fake.ciReads[sha]) : undefined)
+            ?? (fake.mrs.some((entry) => headOf(entry) === sha) || sha === fake.head ? fake.checkRuns : []);
           send(200, { total_count: runs.length, check_runs: paged(runs) });
           return;
         }
@@ -296,3 +394,156 @@ export async function startFakeForge(kind: 'github' | 'gitlab', repoPath: string
 }
 
 export const FAKE_MERGE_SHA = MERGE_SHA;
+
+// GHA-100: the hooks of a bare origin, driven by files in ctl. Every ref a push moves is logged to
+// ctl/updates.log, one "<ref> <old> <new>" line each (the update hook). A push of a branch whose
+// name starts with prefix waits at pre-receive (before the ref moves) while ctl/pre.hold exists and
+// holds its kind, create (the push creates the branch) or update (it moves it), and at post-receive
+// (the ref already moved, the pusher not yet told) while ctl/post.hold does; ctl/<hook>.waiting holds
+// the hook's pid while it waits. A pre-receive that stops waiting while ctl/pre.deny exists removes
+// it and refuses the push (exit 1): nothing is pushed.
+export async function originHooks(origin: string, ctl: string, prefix: string): Promise<void> {
+  await mkdir(ctl, { recursive: true });
+  const wait = (hook: string): string => [
+    '#!/bin/sh',
+    `ctl='${ctl}'`,
+    'while read old new ref; do',
+    `  case "$ref" in refs/heads/${prefix}*) ;; *) continue ;; esac`,
+    '  case "$new" in *[!0]*) ;; *) continue ;; esac',
+    '  case "$old" in *[!0]*) kind=update ;; *) kind=create ;; esac',
+    `  if [ -f "$ctl/${hook}.hold" ] && [ "$(cat "$ctl/${hook}.hold")" = "$kind" ]; then`,
+    `    echo $$ > "$ctl/${hook}.waiting.tmp" && mv "$ctl/${hook}.waiting.tmp" "$ctl/${hook}.waiting"`,
+    `    while [ -f "$ctl/${hook}.hold" ]; do sleep 0.05; done`,
+    `    rm -f "$ctl/${hook}.waiting"`,
+    `    if [ -f "$ctl/${hook}.deny" ]; then rm -f "$ctl/${hook}.deny"; exit 1; fi`,
+    '  fi',
+    'done',
+    'exit 0',
+    '',
+  ].join('\n');
+  const hooks: Record<string, string> = {
+    'pre-receive': wait('pre'),
+    'post-receive': wait('post'),
+    update: `#!/bin/sh\necho "$1 $2 $3" >> '${join(ctl, 'updates.log')}'\nexit 0\n`,
+  };
+  await mkdir(join(origin, 'hooks'), { recursive: true });
+  for (const [name, text] of Object.entries(hooks)) {
+    await writeFile(join(origin, 'hooks', name), text);
+    await chmod(join(origin, 'hooks', name), 0o755);
+  }
+}
+
+// The ref updates the origin's pushes made (originHooks), oldest first.
+export async function originUpdates(ctl: string): Promise<Array<{ ref: string; old: string; new: string }>> {
+  const text = await readFile(join(ctl, 'updates.log'), 'utf8').catch(() => '');
+  return text.split('\n').filter((line) => line !== '').map((line) => {
+    const [ref, old, next] = line.split(' ') as [string, string, string];
+    return { ref, old, new: next };
+  });
+}
+
+// Whether ancestor is an ancestor of (or is) commit in the origin.
+export function isAncestor(origin: string, ancestor: string, commit: string): boolean {
+  return originGit(origin, ['merge-base', '--is-ancestor', ancestor, commit]).code === 0;
+}
+
+// A request the whole fake GitHub received; applied: whether it reached the fake that answers it
+// (false: held "before" and dropped).
+export interface HostRecorded extends Recorded {
+  applied: boolean;
+}
+
+// A request to hold, once: the first one whose "METHOD path" (without the query) matches, and whose
+// body as JSON text matches body when given.
+// after: it is applied, and its reply held until the client's connection closes (the host did it,
+// the answer was lost); before: it is held unapplied, then dropped (the host never did it).
+export interface HoldEntry {
+  match: RegExp;
+  body?: RegExp;
+  mode: 'after' | 'before';
+}
+
+// The fake GitHub of the autopilot behind one address (SF_GITHUB_API): the task source's reads to
+// fake-github.ts (issues), the issue feedback's labels and comments to fake-issue-host.ts
+// (feedback), the pulls, CI, compare, refs and logs to the fake forge (forge).
+export interface GithubHost {
+  url: string;
+  issues: FakeGithub;
+  feedback: FakeIssueHost;
+  forge: FakeForge;
+  // Every request, in the order it arrived.
+  requests: HostRecorded[];
+  hold: HoldEntry[];
+  // The requests held so far, each once its hold took effect (after: applied; before: arrived).
+  held: HostRecorded[];
+  close(): Promise<void>;
+}
+
+const FORGE_ROUTE = /^\/repos\/[^/]+\/[^/]+\/(pulls|commits|compare|git\/|branches\/|rules\/|actions\/)/;
+const FEEDBACK_ROUTE = /^(\/user$|\/repos\/[^/]+\/[^/]+\/(labels(\/|$)|issues\/\d+\/(labels|comments)(\/|$)))/;
+
+// The fake GitHub of repoPath; with an origin, the forge's (FakeForgeOptions), and a merged pull
+// request's "Closes #<n>" closes that issue in issues as completed (the same object, so a blocker list
+// holding it sees it too).
+export async function startGithubHost(repoPath: string, options: { origin?: string } = {}): Promise<GithubHost> {
+  const issues = await startFakeGithub(repoPath);
+  const feedback = await startFakeIssueHost(repoPath);
+  const forge = await startFakeForge('github', repoPath, {
+    ...options,
+    closeIssue: (number) => {
+      const issue = issues.issues[number] as Record<string, unknown> | undefined;
+      if (issue !== undefined) {
+        Object.assign(issue, { state: 'closed', state_reason: 'completed' });
+        // The open issues' list (the source asks for state=open) no longer has it.
+        issues.issuePages = issues.issuePages.map((page) => page.filter((entry) => entry !== issue));
+      }
+    },
+  });
+  const host: GithubHost = { url: '', issues, feedback, forge, requests: [], hold: [], held: [], close: async () => undefined };
+  const server: Server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks);
+      const path = (req.url ?? '/').split('?')[0]!;
+      let body: unknown = raw.length === 0 ? undefined : raw.toString('utf8');
+      try {
+        body = raw.length === 0 ? undefined : JSON.parse(raw.toString('utf8'));
+      } catch {
+        // Kept as text.
+      }
+      const index = host.hold.findIndex((entry) => entry.match.test(`${req.method} ${path}`) && (entry.body === undefined || entry.body.test(JSON.stringify(body ?? null))));
+      const hold = index >= 0 ? host.hold.splice(index, 1)[0] : undefined;
+      const recorded: HostRecorded = { method: req.method ?? '', path: req.url ?? '', headers: req.headers, body, applied: hold?.mode !== 'before' };
+      host.requests.push(recorded);
+      if (hold?.mode === 'before') {
+        host.held.push(recorded);
+        return;
+      }
+      const target = new URL(FORGE_ROUTE.test(path) ? forge.url : FEEDBACK_ROUTE.test(path) ? feedback.url : issues.url);
+      const upstream = request({ host: target.hostname, port: target.port, path: req.url, method: req.method, headers: req.headers }, (answer) => {
+        const reply: Buffer[] = [];
+        answer.on('data', (chunk: Buffer) => reply.push(chunk));
+        answer.on('end', () => {
+          if (hold?.mode === 'after') {
+            host.held.push(recorded);
+            return;
+          }
+          res.writeHead(answer.statusCode ?? 502, answer.headers).end(Buffer.concat(reply));
+        });
+      });
+      upstream.on('error', () => res.writeHead(502).end());
+      upstream.end(raw);
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  host.url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  host.close = async () => {
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+      server.closeAllConnections();
+    });
+    await Promise.all([issues.close(), feedback.close(), forge.close()]);
+  };
+  return host;
+}

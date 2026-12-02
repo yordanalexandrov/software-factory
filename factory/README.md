@@ -751,6 +751,7 @@ relative one is one warning at start, and the dashboard then shows none.
 | `SF_GITLAB_TOKEN` | unset | The GitLab token (scope `api`) of the merge request actions, sent only as `Authorization: Bearer <token>` to the GitLab API of `gitlab.com` or of the host of `SF_GITLAB_URL`, never to another host. A read-only token (`read_api`) is enough for `sf mr status` (Refresh MR status, which also finds a merge request you opened yourself), `sf mr list` and `sf mr comments`; Create merge request and Merge need `api`. Unset turns the actions off for GitLab workspaces. |
 | `SF_GITLAB_URL` | unset (`https://gitlab.com/api/v4` for `gitlab.com`) | Required for a self-hosted GitLab: its API base, such as `https://git.example.com/api/v4` (`http` only on loopback, so the token never travels in cleartext: any other `http` URL is refused at start). Without it, a host other than `github.com` and `gitlab.com` is refused (`mr_host_unsupported`, naming the URL to set). Set, the GitLab token goes to this URL only, and only for workspaces whose origin is on its host name; other hosts, `gitlab.com` included, are refused (`mr_host_unsupported`). |
 | `SF_GITHUB_API` | `https://api.github.com` | Tests only: the fake GitHub on loopback (`127.0.0.1`, `localhost` or `[::1]`); any other host is refused at start. |
+| `SF_TEST_SHIP_POLL_MS` | unset | Tests only (GHA-100): the auto-ship path's poll in milliseconds (a positive integer, at most 600000), in place of its 2-minute wait after the pull request opens, its failed issue read's retry and the CI wait's 30-second poll. Honoured only while `SF_GITHUB_API` is set (a fake GitHub on loopback); without it the setting is ignored and not even checked, so a real install's polls never change. |
 | `SF_TEST_HOOKS` | off | Tests only. `on` makes `sf serve` answer the socket commands `check`, `fix` and `clean` (the reviewers' verdict paths without a review session) for the end-to-end tests. Never set it in real use. |
 
 The socket path `${SF_STATE_DIR}/sf.sock` must fit a Unix socket address (107 bytes on Linux);
@@ -1498,6 +1499,28 @@ sections. Writing, archiving and the raw copies into a job's worktree stay with 
   and regular expressions are followed across lines, so a `catch` or a ticket in a string and a
   `catch` in a comment do not count; a file that ends inside one of them fails. The check names
   each `file:line`.
+
+**The GitHub autopilot's end-to-end tests** (GHA-100) run the real `sf serve` and `sf` CLI with
+the fake Claude Code, the fake Codex as the gate (at every iteration) and a fake GitHub on loopback (`startGithubHost` of
+`test/support/fake-forge.ts`: the issues, the labels and comments and the pulls behind one
+`SF_GITHUB_API`, the pull requests being the branches of a bare origin that the merge merges for
+real), with `SF_TEST_SHIP_POLL_MS` for short polls; they cost nothing and run at every `npm test`.
+
+- `test/github-autopilot-smoke.test.ts`: a Task-file workspace and a GitHub workspace (auto-ship,
+  `max_running` 1) with two issues, the second blocked by the first. Discovery, the Task checks,
+  each issue's job passing both reviewers, push, pull request (`Closes #n`), labels and comment, CI
+  on the pushed commit held pending by the test (no merge meanwhile), the merge pinned to it, the branch deleted and the issue closed, the second issue only after the
+  first merged; the file ticket ends ready for review with nothing published. It reads GitHub's
+  side only (the fake's requests, labels, comments, issues and origin's history).
+- `test/github-autopilot-restart.test.ts`: the same path crashed (SIGKILL of the runner and of
+  `sf serve`, then a new `sf serve`) at each external step, in both ways (the request applied and
+  its answer lost, or held and dropped; a push held at post-receive or refused at pre-receive):
+  the push, the pull request, a state label, the comment, a CI read, the merge, the branch
+  deletion, a CI round's push and a base round's push; and a control run without a crash. See
+  [After a crash](#after-a-crash).
+
+Run either alone: `cd factory && npm run build && node --test dist/test/github-autopilot-smoke.test.js`
+(or `github-autopilot-restart.test.js`).
 
 ## Coding rules
 
@@ -4678,6 +4701,19 @@ Every stored time is ISO 8601 UTC with `Z`. What the factory shows is local time
 `sf watch` and `SINCE` in `sf status` in the zone the `sf` process runs in (`TZ`), the dashboard
 in the browser's (`YYYY-MM-DD HH:MM:SS`, the stored UTC value on hover; `HH:MM` in the Stream).
 
+## GitHub autopilot
+
+For a workspace that opts in (`task_source` and `auto_ship`), you plan in GitHub issues and the
+factory implements the ready ones one at a time in dependency order, opens a pull request, waits
+for CI and merges it, without Approve or Merge (GHA-1 to GHA-104; the guide's
+[GitHub autopilot](../docs/guide/github-autopilot.md)). Its parts:
+
+- the task source: [GitHub issues](#github-issues) (keys, trust, the Task, the fingerprint);
+- discovery and claims: [GitHub issues](#github-issues), and [Run queue](#run-queue) for GitHub tickets;
+- feedback on the issue: [GitHub feedback](#github-feedback); content changes: [Issue changes during a job](#issue-changes-during-a-job);
+- auto-ship, the CI gate and the merge: [Auto-ship](#auto-ship); the rounds: [A red CI](#a-red-ci), [A moved base](#a-moved-base);
+- restarts: [After a crash](#after-a-crash).
+
 ## Run queue
 
 SF-071. The planned tickets of every workspace form one **run queue**: an order of what runs next,
@@ -7561,6 +7597,33 @@ pushed and merges exactly that commit when the CI passed (GHA-80, `src/execution
   Aborting a `shipping` job leaves the pushed branch and the pull request as they are.
 - **Limits.** A `shipping` job counts against its workspace's own `max_running` until its pull
   request is merged, never against the run queue's global limit.
+
+### After a crash
+
+What a new `sf serve` does after `sf serve` and the job's runner were killed at each external
+step of the path (GHA-100, `test/github-autopilot-restart.test.ts`, each step in both ways: the
+host did it and the answer was lost, or the host never did it). In every case the job ends
+`pushed` with its pull request merged, without you; GitHub sees one pull request, one merge, one
+branch deletion and one comment per event; origin's branch only moves forward and keeps every
+commit the job pushed; the issue's claim is finished once and the next issue starts once.
+
+1. **The push of Clean.** The step is `started`: the issue is read again and the same commit is
+   pushed again; already on origin, the push changes nothing. Then the pull request step.
+2. **Opening the pull request.** Opened before the crash: the open pull request of the branch is
+   found and recorded; never opened: it is opened. Never two.
+3. **A state label** and 4. **the pull request comment.** `sf serve`'s start syncs every ticket:
+   the label is set again (a no-op when it is there), and the comment is posted only when no
+   comment of the factory has its marker.
+5. **A CI read.** The wait goes on from `ship.json`'s `ci`; `waiting_since` is kept, so
+   `SF_CI_APPEAR_MIN` and `SF_CI_DEADLINE_MIN` count from the first poll before the crash.
+6. **The merge.** With `merge.requested_at` recorded, the pull request is read first: merged on
+   GitHub, the merge is recorded and only the deletion runs; still open at the pinned SHA, it is
+   merged then (the `sha` makes that safe).
+7. **The branch deletion.** With the merge recorded and no `remote_branch`, only the deletion
+   runs; a branch already gone is recorded `gone`.
+8. **A CI round's push** and 9. **a base round's push.** The round's commit is pushed again as a
+   fast-forward; when origin's branch already has it, it is recorded from origin with no second
+   push. Then the pull request is found again and CI is waited on the new commit.
 
 ### A red CI
 

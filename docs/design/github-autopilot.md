@@ -1,6 +1,6 @@
 # GitHub autopilot design
 
-Status: draft, decisions of 2026-12-01, revised after a Codex review of the same day.
+Status: implemented by GHA-1 to GHA-104; the guide and the reference describe the current behaviour.
 Branch: `feature/github-autopilot`. Vocabulary: `CONTEXT.md`.
 
 ## 1. Goal

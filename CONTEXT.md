@@ -358,6 +358,16 @@ commit and rebases it onto the target branch. On a conflict the Implementer reso
 the change goes back to review. Then the factory removes the Worktree and leaves the Branch with
 one commit for Human review. The User opens the merge request after Approve.
 
+**Auto-ship**:
+A Workspace's setting that has the factory push, open the pull request, wait for CI on the pushed
+commit and merge it, without Approve or Merge; only with the GitHub issues task source.
+_Avoid_: autopilot merge, auto-merge
+
+**Ship round**:
+A fix round of an auto-shipped Job after its pull request opened, for a red CI or a moved base;
+pushed as a new commit on top, never rebased.
+_Avoid_: CI retry
+
 **Shipping**:
 The state of a Job of a Workspace with auto-ship after Clean: the factory pushes the Branch, opens
 the pull request and waits for it to be merged, without the User.

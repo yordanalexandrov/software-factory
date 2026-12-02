@@ -99,7 +99,8 @@ export class ShipCi {
     this.#locks = locks;
     this.#settings = settings;
     this.#deps = deps;
-    this.#pollMs = options.pollMs ?? CI_POLL_MS;
+    // The tests' poll (SF_TEST_SHIP_POLL_MS, only with a fake GitHub) when the caller gives none.
+    this.#pollMs = options.pollMs ?? settings.config.testShipPollMs ?? CI_POLL_MS;
     this.#now = options.now ?? Date.now;
   }
 

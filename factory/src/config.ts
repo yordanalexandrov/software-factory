@@ -132,6 +132,10 @@ export interface Config {
   // a fix round pushed on top of the shipped commit (src/execution/ship-round.ts). A Config without
   // it counts as the default.
   ciMaxRounds?: number;
+  // For tests only (SF_TEST_SHIP_POLL_MS): the auto-ship path's poll, in ms, in place of its waits
+  // between steps and its CI poll (src/execution/ship-steps.ts, ship-ci.ts). Set only while
+  // SF_GITHUB_API points at a fake GitHub on loopback; undefined otherwise, whatever the setting.
+  testShipPollMs?: number;
 }
 
 // SF_CI_DEADLINE_MIN's and SF_CI_APPEAR_MIN's defaults, in minutes.
@@ -637,7 +641,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     smokeProbeAllow: smokeProbeAllow(env, stateDir(env)),
     ...ciSettings(env),
     ciMaxRounds: countSetting(env, 'SF_CI_MAX_ROUNDS', DEFAULT_CI_MAX_ROUNDS, MAX_CI_ROUNDS),
+    ...testShipPoll(env),
   };
+}
+
+// SF_TEST_SHIP_POLL_MS, for tests only: a positive integer of ms (at most 10 minutes), honoured only
+// while SF_GITHUB_API is set (forgeSettings refuses any but a loopback one); without it the setting
+// is ignored, not even checked, so a real install's polls never change.
+function testShipPoll(env: NodeJS.ProcessEnv): { testShipPollMs?: number } {
+  if (!env.SF_GITHUB_API || env.SF_TEST_SHIP_POLL_MS === undefined || env.SF_TEST_SHIP_POLL_MS === '') {
+    return {};
+  }
+  return { testShipPollMs: positiveInteger(env, 'SF_TEST_SHIP_POLL_MS', 1, 600_000) };
 }
 
 // The Claude CLI the factory runs (for the logins check): SF_CLAUDE, else the Agent SDK's own

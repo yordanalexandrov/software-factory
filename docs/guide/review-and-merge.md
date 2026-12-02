@@ -7,7 +7,9 @@ job from the review comments of a merge request already open.
 When the reviews are clean, MR preparation has left the job's branch with **one commit**, rebased
 onto the base, with the MR text as its message. Nothing is pushed yet. You get a notification, and
 the job is either **handed over** to your checkout (`handed_over`, the default) or waits in
-**`ready_for_human_review`** (hand-over off, or refused).
+**`ready_for_human_review`** (hand-over off, or refused). In a workspace with `auto_ship` neither
+happens: the factory pushes, opens the pull request, waits for CI and merges by itself
+([The GitHub autopilot](github-autopilot.md)).
 
 ## The last review's comments
 

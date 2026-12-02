@@ -128,6 +128,29 @@ rule changes, change it here, through a pull request like any other change.
   (2026-11-18). Say in the reply that the follower runs and what it will check.
 - Stop the queue when the user says so; start nothing new until the user says to go on.
 
+## GitHub autopilot workspaces
+
+A workspace whose registry entry has `task_source` (GitHub issues) and `auto_ship` runs the
+[GitHub autopilot](../guide/github-autopilot.md): it takes its tickets from issues and merges by
+itself.
+
+- A workspace with the GitHub issues source takes its tickets from issues: write no Task file for
+  it and add none of its tickets to the queue; the user plans in GitHub.
+- With `auto_ship`, never run `sf approve`, `sf mr create` or `sf mr merge` for its jobs: the
+  factory merges after CI. "When a job of `software-factory` is ready for review" above applies to
+  file workspaces only.
+- Turn `task_source`, `auto_ship` or `"ci": "none"` on only on the user's word, and only when no
+  runner older than the install runs (the rule on new registry keys above).
+- Follow such a job like any other; at `needs_human` read the reason first:
+  - `issue_changed`: ask the user which of the three choices (use the new text, ignore the edit,
+    restart);
+  - `ci_*` or `ship_*`: tell the user the cause; Retry once it is fixed on GitHub;
+  - the not-ready check: the user fixes the issue.
+  Never add `"ci": "none"` to get a job through.
+- The follower's verification for such a job is the merged pull request and the CI's result; the
+  product's e2e rule ("Product tickets") applies only to work handed over to a checkout.
+- `software-factory`'s own tickets stay Task files.
+
 ## Product tickets
 
 From a retrospective of 20 product-frontend jobs (2026-11-25): most of what people had to redo
