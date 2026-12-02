@@ -16,7 +16,7 @@ import { jobUserMessages } from '../job-stream.js';
 import { claudeReviews, type FileChange, type Handover, type Job, type JobState, now, type PauseStep, statesWith } from '../jobs.js';
 import { checkLastReviewSend, dismissShownComments, sendShownComments } from '../last-review-choices.js';
 import { answerFix, escalationMessage, headings, heldBackNote, type LedgerEntry, roundProgress, type RoundProgress, userFixItems } from '../ledger.js';
-import { rebaseInProgress } from '../mr.js';
+import { mergeInProgress, rebaseInProgress } from '../mr.js';
 import { checkSuggestionSend, removeSuggestion, sendShownSuggestion } from '../planner.js';
 import { buildPatch, changedFilesSection, fileChanges, iterationDelta, notificationLine, type Patch } from '../patch.js';
 import { factoryPrompt, iterationCost, quickFixNote, roundUsd } from '../prompts.js';
@@ -318,8 +318,8 @@ export class TurnsPart {
         await this.#peers.control.park(job, 'turn', limit);
         return;
       }
-      // A rebase of MR preparation left in progress (a stop, then a message) ends as a conflict turn.
-      if (job.target_commit !== null && (await rebaseInProgress(live.cwd))) {
+      // A rebase of MR preparation left in progress (a stop, then a message) ends as a conflict turn; so does a base merge's after the pull request.
+      if (job.target_commit !== null && ((await rebaseInProgress(live.cwd)) || (await mergeInProgress(live.cwd)))) {
         await this.#peers.mr.conflictIdle(job, live, outcome);
         return;
       }
@@ -521,15 +521,17 @@ export class TurnsPart {
   // fromTests: the Tests Fix of a failed test run, from preparing_mr.
   // byUser: the Fix of the user's Must fix on a resuming settle, never judged, so never refused.
   async fix(current: Job, content: string, options: FixOptions = {}): Promise<{ iteration: number; check_after_minutes: number }> {
-    const { counts = {}, ledger, fromStop = false, title, fromTests = false, byUser = false } = options;
-    const overLimit = options.overLimit === true || fromTests || byUser;
+    const { counts = {}, ledger, fromStop = false, title, fromTests = false, byUser = false, fromShip = false } = options;
+    const overLimit = options.overLimit === true || fromTests || byUser || fromShip;
     let job = current;
     const { workspace: workspaceName, ticket } = job;
     if (fromTests) {
       if (job.state !== 'preparing_mr') {
         throw new FactoryError('invalid_state', `A Tests Fix needs preparing_mr; the job is ${job.state}.`);
       }
-    } else if (!(fromStop && job.state === 'needs_human')) {
+    } else if (fromShip && (job.state !== 'shipping' || job.worktree === null || !(await exists(job.worktree)))) {
+      throw new FactoryError('invalid_state', `A fix round after the pull request needs shipping with its worktree restored; the job is ${job.state}.`);
+    } else if (!fromShip && !(fromStop && job.state === 'needs_human')) {
       this.checkFix(job);
     }
     // The judgement of a round that may be refused: the job's new count and low, written with the Fix.
@@ -577,8 +579,10 @@ export class TurnsPart {
     job = fromTests
       // from: preparing_mr (fromTests)
       ? await this.#store.transition({ ...job, ...counts, prepared_commit: null }, 'working', 'tests')
+      // from: shipping (fromShip)
+      : fromShip ? await this.#store.transition({ ...job, ...counts, prepared_commit: null }, 'working', 'ship_fix')
       // from: awaiting_review, ready_for_human_review (checkFix), needs_human (fromStop)
-      : await this.#store.transition({ ...job, ...counts, ...judged, fixes: job.fixes + 1, prepared_commit: null }, 'working', 'fix');
+        : await this.#store.transition({ ...job, ...counts, ...judged, fixes: job.fixes + 1, prepared_commit: null }, 'working', 'fix');
     const command = implementCommand(ticket, (await jobSkills(this.#settings.config.stateDir, this.#store.jobs.eventsPath(workspaceName, ticket))).roles.implementer, fix);
     let first = this.withChange(command, ticket, change);
     let blocks: ImageRef[] | undefined;

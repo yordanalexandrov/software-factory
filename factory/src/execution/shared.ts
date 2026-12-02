@@ -105,4 +105,9 @@ export interface FixOptions {
   // The Tests Fix, from preparing_mr: no checkFix, the transition's action is tests, written
   // even at SF_MAX_ITERATIONS, and fixes is not counted (TEST_FIX_ROUNDS bounds it).
   fromTests?: boolean;
+  // The fix round of a red CI or a failed merge check after the pull request opened, from
+  // shipping (src/execution/ship-round.ts restored the worktree at the pinned SHA first): no
+  // checkFix, the transition's action is ship_fix, written even at SF_MAX_ITERATIONS, and fixes is
+  // not counted (SF_CI_MAX_ROUNDS and SHIP_BASE_ROUNDS bound it).
+  fromShip?: boolean;
 }

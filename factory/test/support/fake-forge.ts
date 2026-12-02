@@ -42,12 +42,16 @@ export interface FakeForge {
   requests: Recorded[];
   mrs: FakeMr[];
   // A status and body that the next request whose "METHOD path" matches answers instead.
-  fail: Array<{ match: RegExp; status: number; body: unknown }>;
+  // headers: more headers of that answer (a redirect's location).
+  fail: Array<{ match: RegExp; status: number; body: unknown; headers?: Record<string, string> }>;
   // GitHub's check runs of every head commit.
   checkRuns: Array<{ status: string; conclusion: string | null }>;
   // How many commits of the base every branch lacks: GitLab's diverged_commits_count (only when the
   // request asks with include_diverged_commits_count=true) and GitHub's compare behind_by.
   behind: number;
+  // GHA-90: how many commits of base the head lacks as a real origin has them (a test with a bare
+  // origin); without it, behind.
+  behindOf?: (base: string, head: string) => number;
   // The entries a GET of the path answers (the path as the client sends it, without the query):
   // page (default 1) of per_page (default 30) of them.
   lists: Record<string, unknown[]>;
@@ -66,6 +70,9 @@ export interface FakeForge {
   statusesBySha: Record<string, unknown[]>;
   protection?: { contexts: string[]; checks: Array<{ context: string; app_id?: number | null }> } | null;
   rulesets: unknown[];
+  // GHA-90: the log of an Actions job by its id. GET .../actions/jobs/<id>/logs answers 302 to
+  // <url>/logs/<id>, which serves it as text (404 when there is none); both requests are recorded.
+  logs: Record<number, string>;
   close(): Promise<void>;
 }
 
@@ -74,7 +81,7 @@ const HEAD_SHA = 'd'.repeat(40);
 
 export async function startFakeForge(kind: 'github' | 'gitlab', repoPath: string): Promise<FakeForge> {
   const fake: FakeForge = {
-    url: '', requests: [], mrs: [], fail: [], checkRuns: [], behind: 0, lists: {}, deleted: [], head: HEAD_SHA, runsBySha: {}, statusesBySha: {}, rulesets: [],
+    url: '', requests: [], mrs: [], fail: [], checkRuns: [], behind: 0, lists: {}, deleted: [], head: HEAD_SHA, runsBySha: {}, statusesBySha: {}, rulesets: [], logs: {},
     close: async () => undefined,
   };
   const headOf = (mr: FakeMr): string => mr.head ?? fake.headOfBranch?.(mr.branch) ?? fake.head;
@@ -101,7 +108,23 @@ export async function startFakeForge(kind: 'github' | 'gitlab', repoPath: string
       const failure = fake.fail.findIndex((entry) => entry.match.test(`${req.method} ${path}`));
       if (failure >= 0) {
         const [entry] = fake.fail.splice(failure, 1);
-        send(entry!.status, entry!.body);
+        res.writeHead(entry!.status, { 'content-type': 'application/json', ...entry!.headers }).end(JSON.stringify(entry!.body));
+        return;
+      }
+      // The log host: plain text, no JSON.
+      const logRoute = /^\/logs\/(\d+)$/.exec(path);
+      if (req.method === 'GET' && logRoute !== null) {
+        const log = fake.logs[Number(logRoute[1])];
+        if (log === undefined) {
+          res.writeHead(404, { 'content-type': 'text/plain' }).end('no log');
+        } else {
+          res.writeHead(200, { 'content-type': 'text/plain' }).end(log);
+        }
+        return;
+      }
+      const jobLogs = new RegExp(`^${github}/actions/jobs/(\\d+)/logs$`).exec(path);
+      if (kind === 'github' && req.method === 'GET' && jobLogs !== null) {
+        res.writeHead(302, { location: `${fake.url}/logs/${jobLogs[1]}` }).end();
         return;
       }
       if (req.method === 'GET' && Object.hasOwn(fake.lists, path)) {
@@ -197,8 +220,10 @@ export async function startFakeForge(kind: 'github' | 'gitlab', repoPath: string
           return;
         }
         // GET .../compare/<base>...<head>: how many commits of the base the head lacks.
-        if (req.method === 'GET' && new RegExp(`^${github}/compare/.+\\.\\.\\.[0-9a-f]+$`).test(path)) {
-          send(200, { status: fake.behind > 0 ? 'diverged' : 'ahead', ahead_by: 1, behind_by: fake.behind, total_commits: 1 });
+        const compare = new RegExp(`^${github}/compare/(.+)\\.\\.\\.([0-9a-f]+)$`).exec(path);
+        if (req.method === 'GET' && compare !== null) {
+          const behind = fake.behindOf?.(decodeURIComponent(compare[1]!), compare[2]!) ?? fake.behind;
+          send(200, { status: behind > 0 ? 'diverged' : 'ahead', ahead_by: 1, behind_by: behind, total_commits: 1 });
           return;
         }
         // DELETE .../git/refs/heads/<branch>: the ref path keeps the branch's slashes.

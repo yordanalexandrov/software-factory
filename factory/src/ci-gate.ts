@@ -18,6 +18,9 @@ export interface CiCheck {
   id?: number;
   app?: string;
   url?: string;
+  // A run's output and a status's description, as the host gave them (src/ci-log.ts's Fix text).
+  output?: { title?: string; summary?: string; text?: string };
+  description?: string;
 }
 
 export type CiVerdictState = 'none' | 'pending' | 'passed' | 'failed';
@@ -61,9 +64,11 @@ export function ciVerdict(reading: CiReading): CiVerdict {
     ...reading.runs.map((run): CiCheck => ({
       name: run.name, kind: 'run', state: runState(run), id: run.id,
       ...(run.app_slug !== undefined ? { app: run.app_slug } : {}), ...(run.html_url !== undefined ? { url: run.html_url } : {}),
+      ...(run.output !== undefined ? { output: run.output } : {}),
     })),
     ...reading.statuses.map((status): CiCheck => ({
       name: status.context, kind: 'status', state: statusState(status), ...(status.target_url !== undefined ? { url: status.target_url } : {}),
+      ...(status.description !== undefined ? { description: status.description } : {}),
     })),
   ];
   const reported = new Set(checks.map((check) => check.name));

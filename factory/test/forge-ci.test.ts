@@ -105,6 +105,45 @@ test('required checks: protection 200 plus a ruleset give the union by name; "Br
   }
 });
 
+test('GHA-90: logUrl returns the log host\'s address from GitHub\'s 302; a 200, a 302 without Location or to ftp: are mr_host_error; the token goes only to the API', async () => {
+  const fake = await startFakeForge('github', 'acme/app');
+  try {
+    const reads = ciReadsFor('git@github.com:acme/app.git', forgeSettings({ SF_GITHUB_TOKEN: TOKEN, SF_GITHUB_API: fake.url }));
+    assert.equal(await reads.logUrl(77), `${fake.url}/logs/77`);
+    assert.deepEqual(fake.requests.map((request) => [request.method, request.path]), [['GET', '/repos/acme/app/actions/jobs/77/logs']]);
+    assert.equal(fake.requests[0]!.headers.authorization, `Bearer ${TOKEN}`);
+    // The 302 is not followed: the log host saw nothing.
+    assert.equal(fake.requests.some((request) => request.path.startsWith('/logs/')), false);
+    const logs = /^GET \/repos\/acme\/app\/actions\/jobs\/\d+\/logs$/;
+    fake.fail.push({ match: logs, status: 200, body: { message: 'here' } });
+    const ok = await refusal(reads.logUrl(77));
+    assert.equal(ok.code, 'mr_host_error');
+    assert.match(ok.message, /^GitHub answered .* HTTP 200: here, not a redirect\.$/);
+    fake.fail.push({ match: logs, status: 302, body: {} });
+    assert.deepEqual(await refusal(reads.logUrl(77)), { code: 'mr_host_error', message: 'GitHub redirected to no address; it is not followed.' });
+    fake.fail.push({ match: logs, status: 302, body: {}, headers: { location: 'ftp://logs.example/77' } });
+    assert.deepEqual(await refusal(reads.logUrl(77)), { code: 'mr_host_error', message: 'GitHub redirected to an address that is not https; it is not followed.' });
+    // A relative Location is no absolute address either.
+    fake.fail.push({ match: logs, status: 302, body: {}, headers: { location: '/logs/77' } });
+    assert.equal((await refusal(reads.logUrl(77))).code, 'mr_host_error');
+    assert.equal((await refusal(reads.logUrl(0))).code, 'invalid_request');
+    assert.equal(fake.requests.filter((request) => request.headers.authorization !== undefined).length, fake.requests.length);
+  } finally {
+    await fake.close();
+  }
+});
+
+test('GHA-90: a check run carries its output (title, summary, text) as GitHub gives it', async () => {
+  const fake = await startFakeForge('github', 'acme/app');
+  try {
+    fake.runsBySha[SHA] = [{ id: 1, name: 'lint', status: 'completed', conclusion: 'failure', output: { title: 'Lint failed', summary: '2 errors', text: null } }];
+    const reads = ciReadsFor('git@github.com:acme/app.git', forgeSettings({ SF_GITHUB_TOKEN: TOKEN, SF_GITHUB_API: fake.url }));
+    assert.deepEqual(await reads.checkRuns(SHA), [{ id: 1, name: 'lint', status: 'completed', conclusion: 'failure', output: { title: 'Lint failed', summary: '2 errors' } }]);
+  } finally {
+    await fake.close();
+  }
+});
+
 test('the reads are refused for a GitLab origin, an origin on no host and a missing token; a SHA that is not a commit sends nothing', async () => {
   const settings = forgeSettings({ SF_GITHUB_TOKEN: TOKEN, SF_GITLAB_TOKEN: 'glpat-x' });
   assert.throws(() => ciReadsFor('git@gitlab.com:acme/app.git', settings), { code: 'mr_host_unsupported' });

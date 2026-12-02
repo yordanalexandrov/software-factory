@@ -8,26 +8,31 @@
 // pinned SHA (src/forge-ci.ts): any read that throws makes that poll's verdict unknown. The verdict
 // and the decision are src/ci-gate.ts's, with waiting_since from ship.json (written once, at the
 // first poll of that SHA, so a restart keeps the deadlines), SF_CI_APPEAR_MIN, SF_CI_DEADLINE_MIN and
-// the workspace's "ci": "none". merge runs ShipMerge (src/execution/ship-merge.ts); red stops
-// ci_failed; a stop of the decision stops with its code. ship.json's ci is written only when the
+// the workspace's "ci": "none". merge runs ShipMerge (src/execution/ship-merge.ts); red starts a
+// fix round (src/execution/ship-round.ts) while the job ran fewer than SF_CI_MAX_ROUNDS, else stops
+// ci_failed; a stop of the decision stops with its code. A wait with a round open ends at once: the
+// drive's step takes the round. ship.json's ci is written only when the
 // state, the checks or the error change, and each change of the state is one ship_ci event.
 //
 // The merge's outcome: merged records job.mr merged with its merge commit, then moves the job to
 // pushed (shipped), finishes the issue's claim (src/claims.ts settle) and writes step done; refused
-// stops the job with its code. A thrown error of the merge is tried again at the next poll; the
+// with ship_base_moved or ship_check_failed starts a base round (src/execution/ship-base.ts) while
+// the job ran fewer than SHIP_BASE_ROUNDS; any other refusal stops the job with its code. A thrown error of the merge is tried again at the next poll; the
 // MERGE_ERRORS_LIMIT-th in a row stops ship_merge_refused. Reads happen outside the operation lock;
 // every write of the job happens under it, after the job is read again (still shipping, the same
 // job), so an abort or a reset meanwhile ends the wait.
 import { type CiDecision, type CiVerdict, ciDecision, ciVerdict } from '../ci-gate.js';
 import { ClaimStore } from '../claims.js';
-import { DEFAULT_CI_APPEAR_MIN, DEFAULT_CI_DEADLINE_MIN } from '../config.js';
+import { ciFixContent } from '../ci-log.js';
+import { DEFAULT_CI_APPEAR_MIN, DEFAULT_CI_DEADLINE_MIN, DEFAULT_CI_MAX_ROUNDS } from '../config.js';
 import { FactoryError } from '../errors.js';
 import type { CiReads } from '../forge-ci.js';
 import type { Forge, MergeRequestStatus } from '../forge.js';
 import { type Job, now } from '../jobs.js';
 import type { Workspace } from '../registry.js';
-import { CI_ERROR_CHARS, type CiState, readShip, SHIP_FAILED, type ShipRecord, writeShip } from '../ship-state.js';
+import { CI_ERROR_CHARS, type CiState, openRound, readShip, roundCount, SHIP_FAILED, type ShipRecord, writeShip } from '../ship-state.js';
 import type { JobStorePort, LockPort, SettingsPort } from './ports.js';
+import { type BaseNext, type BaseTrigger, SHIP_BASE_ROUNDS } from './ship-base.js';
 import type { ShipMergeOutcome } from './ship-merge.js';
 
 // How often the wait polls the pull request and its CI.
@@ -40,6 +45,18 @@ export interface ShipCiDeps {
   merge(job: Job): Promise<ShipMergeOutcome>;
   forge(job: Job, workspace: Workspace): Promise<Pick<Forge, 'status'>>;
   ciReads(workspace: Workspace): Promise<CiReads>;
+  // The rounds after the pull request opened (src/execution/ship-round.ts, ship-base.ts);
+  // without them a red CI and a moved base stop the job at once.
+  rounds?: ShipCiRounds;
+}
+
+export interface ShipCiRounds {
+  // A red CI's fix round with its Fix section's content.
+  ci(job: Job, pinned: string, content: string): Promise<void>;
+  // A base round: the drive goes on (push: its merge commit to be pushed) or ends.
+  base(job: Job, pinned: string, trigger: BaseTrigger, failure: string): Promise<BaseNext>;
+  // The redaction of a CI text in the workspace (roundRedact).
+  redact(workspace: Workspace): Promise<(text: string) => string>;
 }
 
 export interface ShipCiOptions {
@@ -97,7 +114,8 @@ export class ShipCi {
         return;
       }
       const ship = await readShip(this.#store.jobs, job.workspace, job.ticket).catch(() => undefined);
-      if (ship === undefined || ship.step !== 'wait') {
+      // A round open (its turn queued or under way): the drive's step takes it, not the CI wait.
+      if (ship === undefined || ship.step !== 'wait' || openRound(ship) !== undefined) {
         return;
       }
       const poll = await this.#poll(current, ship, (error) => {
@@ -173,7 +191,13 @@ export class ShipCi {
     }
     if (decision === 'red') {
       const failed = verdict === 'unknown' ? [] : verdict.checks.filter((check) => check.state === 'failed').map((check) => check.name);
-      return this.#stop(job, 'ci_failed', `CI failed on ${short(pinned)} (pull request #${ship.pr.number}): ${failed.join(', ')}. Retry reads it again.`);
+      const rounds = roundCount(ship, 'ci');
+      const max = config.ciMaxRounds ?? DEFAULT_CI_MAX_ROUNDS;
+      if (this.#deps.rounds !== undefined && verdict !== 'unknown' && rounds < max) {
+        return this.#ciRound(job, ship, pinned, verdict, workspace, this.#deps.rounds);
+      }
+      const after = this.#deps.rounds === undefined ? '' : `, after ${rounds} fix round${rounds === 1 ? '' : 's'} (SF_CI_MAX_ROUNDS is ${max})`;
+      return this.#stop(job, 'ci_failed', `CI failed on ${short(pinned)} (pull request #${ship.pr.number}): ${failed.join(', ')}${after}. Retry reads it again.`);
     }
     const seen = checksText(verdict);
     const error = recorded.error !== null ? `; the last read failed: ${recorded.error}` : '';
@@ -246,9 +270,45 @@ export class ShipCi {
     }
     countError(false);
     if (!outcome.merged) {
+      if ((outcome.code === 'ship_base_moved' || outcome.code === 'ship_check_failed') && this.#deps.rounds !== undefined) {
+        return this.#baseRound(job, outcome.code, outcome.message, this.#deps.rounds);
+      }
       return this.#stop(job, outcome.code, outcome.message);
     }
     return this.#finish(job, outcome);
+  }
+
+  // A red CI below SF_CI_MAX_ROUNDS: the failed checks as a Fix section (src/ci-log.ts,
+  // outside the lock: the logs are fetched), then the fix round (ShipRound.start, which admits the
+  // job again under the lock). A redaction that cannot be set up stops the job: no log goes out
+  // unredacted.
+  async #ciRound(job: Job, ship: ShipRecord, pinned: string, verdict: CiVerdict, workspace: Workspace, rounds: ShipCiRounds): Promise<Poll> {
+    let content: string;
+    try {
+      content = await ciFixContent({
+        reads: await this.#deps.ciReads(workspace), verdict, round: roundCount(ship, 'ci') + 1, pr: ship.pr!.number, sha: pinned, redact: await rounds.redact(workspace),
+      });
+    } catch (error) {
+      return this.#stop(job, 'ci_failed', `CI failed on ${short(pinned)} (pull request #${ship.pr!.number}), and its fix round could not be written: ${messageOf(error)}`);
+    }
+    await rounds.ci(job, pinned, content);
+    return 'end';
+  }
+
+  // A moved base (ship_base_moved) or a failed merge check (ship_check_failed): a base round
+  // while the job ran fewer than SHIP_BASE_ROUNDS, else the stop with the merge's code. 'wait' goes
+  // on to the drive's next step (a merge commit to push).
+  async #baseRound(job: Job, code: BaseTrigger, message: string, rounds: ShipCiRounds): Promise<Poll> {
+    const ship = await readShip(this.#store.jobs, job.workspace, job.ticket).catch(() => undefined);
+    if (ship === undefined || ship.pushed_sha === null) {
+      return this.#stop(job, code, message);
+    }
+    const count = roundCount(ship, 'base');
+    if (count >= SHIP_BASE_ROUNDS) {
+      return this.#stop(job, code, `${message} The job stopped after ${count} base merges.`);
+    }
+    await rounds.base(job, ship.pushed_sha, code, message);
+    return 'end';
   }
 
   // The merge recorded on the job, then pushed, the claim finished and step done; under the lock.

@@ -4,8 +4,10 @@
 // (status started) and the next step's pending after it, so a restart of sf serve neither skips nor
 // doubles one: a started push is pushed again (the same commit, a no-op when already there), a
 // started open_pr finds the open pull request before it creates one. Strictly parsed; written
-// atomically. A job without the file never took the path.
-import { readFile } from 'node:fs/promises';
+// atomically. A job without the file never took the path. After the pull request opened, a red CI
+// or a moved base adds a round (rounds; its Fix section's content in ship-round.md until its turn
+// started), whose commit goes back through push, open_pr and wait (src/execution/ship-round.ts).
+import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import * as z from 'zod/v4';
 import { writeFileAtomic } from './atomic.js';
@@ -73,8 +75,67 @@ const shipSchema = z.strictObject({
     merged: z.boolean(),
     remote_branch: z.strictObject({ state: z.enum(['deleted', 'gone', 'kept']), reason: z.string().optional() }).nullable(),
   }).optional(),
+  // The rounds after the pull request opened, oldest first (src/execution/ship-round.ts): a
+  // red CI's fix round (ci) or a moved base's merge (base), numbered per kind. from_sha is the pinned
+  // SHA it started at; head the merge commit a base round made (a round without one commits on top
+  // of from_sha); pushed_sha the commit its push published. A round without pushed_sha is the open one.
+  rounds: z.array(z.strictObject({
+    kind: z.enum(['ci', 'base']),
+    number: z.number().int().min(1),
+    from_sha: commit,
+    head: commit.optional(),
+    started_at: timestamp,
+    pushed_sha: commit.optional(),
+  })).optional(),
 });
 export type ShipRecord = z.infer<typeof shipSchema>;
+export type ShipRound = NonNullable<ShipRecord['rounds']>[number];
+export type ShipRoundKind = ShipRound['kind'];
+
+// The open round of ship.json (the last, without pushed_sha); undefined when none is open.
+export function openRound(ship: ShipRecord | undefined): ShipRound | undefined {
+  const last = ship?.rounds?.at(-1);
+  return last !== undefined && last.pushed_sha === undefined ? last : undefined;
+}
+
+// How many rounds of kind the job ran or runs.
+export function roundCount(ship: ShipRecord, kind: ShipRoundKind): number {
+  return (ship.rounds ?? []).filter((round) => round.kind === kind).length;
+}
+
+// ship.json with its open round replaced by change(round); the same record without an open round.
+export function withOpenRound(ship: ShipRecord, change: (round: ShipRound) => ShipRound): ShipRecord {
+  const rounds = ship.rounds ?? [];
+  const last = rounds.at(-1);
+  if (last === undefined || last.pushed_sha !== undefined) {
+    return ship;
+  }
+  return { ...ship, rounds: [...rounds.slice(0, -1), change(last)] };
+}
+
+// The Fix section's body of the open round (the CI logs, the merge check's failure), kept in the job
+// directory until the round's turn has started, so a restart before it starts the same turn.
+export const ROUND_FILE = 'ship-round.md';
+
+export async function writeRoundContent(jobs: Pick<JobStore, 'dir'>, workspace: string, ticket: string, content: string): Promise<void> {
+  await writeFileAtomic(join(jobs.dir(workspace, ticket), ROUND_FILE), Buffer.from(content, 'utf8'));
+}
+
+// The open round's content; undefined when there is none.
+export async function readRoundContent(jobs: Pick<JobStore, 'dir'>, workspace: string, ticket: string): Promise<string | undefined> {
+  try {
+    return await readFile(join(jobs.dir(workspace, ticket), ROUND_FILE), 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+export async function removeRoundContent(jobs: Pick<JobStore, 'dir'>, workspace: string, ticket: string): Promise<void> {
+  await rm(join(jobs.dir(workspace, ticket), ROUND_FILE), { force: true });
+}
 
 const shipPath = (jobs: Pick<JobStore, 'dir'>, workspace: string, ticket: string): string => join(jobs.dir(workspace, ticket), SHIP_FILE);
 

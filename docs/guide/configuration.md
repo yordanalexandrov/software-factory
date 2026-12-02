@@ -80,6 +80,7 @@ effect and says only whether each token is set.
 | `SF_QUICK_FIX_MAX_LINES` | `30` | positive integer | The added plus deleted lines a quick fix (`sf quickfix`) may change since the hand-over, your checkout's edits included, and still go to MR preparation without a review round; over it, the job goes through the full loop and says so. |
 | `SF_QUICK_FIX_MAX_FILES` | `2` | positive integer | The files a quick fix may change since the hand-over and still skip the review round; over it, the full loop. |
 | `SF_TEST_TIMEOUT_MS` | `1800000` (30 min) | 1 to 14400000 (4 h) | How long one run of a workspace's `test_command` may take; then it is killed, and the run counts as a failure (a Tests Fix that says it timed out). |
+| `SF_CI_MAX_ROUNDS` | `2` | `0` to `10` | The red CI rounds auto-ship fixes by itself: after a pull request's CI failed, the job gets a `## Fix N: CI` section with the failed checks' logs, and its reviewed fix is committed on top of the pushed commit and pushed again (never a force push). After this many rounds a red CI stops the job (`ci_failed`). `0`: a red CI stops it at once. |
 | `SF_CHECK_AFTER_START_MIN` | `15` | positive integer | `check_after_minutes` the job status reports during the first iteration (a hint for a polling client; the dashboard does not need it). |
 | `SF_CHECK_AFTER_FIX_MIN` | `5` | positive integer | The same hint for later iterations. |
 

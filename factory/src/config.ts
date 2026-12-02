@@ -128,11 +128,18 @@ export interface Config {
   // (SF_CI_APPEAR_MIN). A Config without them (the tests' literals) counts as the defaults.
   ciDeadlineMin?: number;
   ciAppearMin?: number;
+  // The red CI rounds an auto-ship job fixes by itself (SF_CI_MAX_ROUNDS, 0 to 10; 0: none), each
+  // a fix round pushed on top of the shipped commit (src/execution/ship-round.ts). A Config without
+  // it counts as the default.
+  ciMaxRounds?: number;
 }
 
 // SF_CI_DEADLINE_MIN's and SF_CI_APPEAR_MIN's defaults, in minutes.
 export const DEFAULT_CI_DEADLINE_MIN = 60;
 export const DEFAULT_CI_APPEAR_MIN = 5;
+// SF_CI_MAX_ROUNDS's default and its most.
+export const DEFAULT_CI_MAX_ROUNDS = 2;
+const MAX_CI_ROUNDS = 10;
 
 // The CI gate's two waits; an appear time past the deadline is invalid_config.
 function ciSettings(env: NodeJS.ProcessEnv): { ciDeadlineMin: number; ciAppearMin: number } {
@@ -629,6 +636,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     handoff: handoffSetting(env),
     smokeProbeAllow: smokeProbeAllow(env, stateDir(env)),
     ...ciSettings(env),
+    ciMaxRounds: countSetting(env, 'SF_CI_MAX_ROUNDS', DEFAULT_CI_MAX_ROUNDS, MAX_CI_ROUNDS),
   };
 }
 

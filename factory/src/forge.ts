@@ -338,6 +338,53 @@ export class HostClient {
     return { status: response.status, data, headers: response.headers };
   }
 
+  // The address a GET of path redirects to (a CI job's log, src/ci-log.ts): the request carries the token
+  // as request does and follows nothing; only a 302 whose Location is an absolute https URL (http
+  // only when the API itself is on loopback, as in the tests) is an answer. Any other answer is
+  // mr_host_error in this client's words; as for every request of the client, a 401 is
+  // mr_auth_failed and no answer mr_host_unreachable. The caller fetches that address without the token.
+  async redirectTarget(path: string): Promise<string> {
+    let response: Response;
+    try {
+      response = await fetch(`${this.#api}${path}`, {
+        method: 'GET',
+        headers: {
+          authorization: `Bearer ${this.#token}`,
+          accept: this.#kind === 'github' ? 'application/vnd.github+json' : 'application/json',
+          'user-agent': 'software-factory',
+          ...(this.#kind === 'github' ? { 'x-github-api-version': '2022-11-28' } : {}),
+        },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+    } catch (error) {
+      const timedOut = (error as Error).name === 'TimeoutError';
+      throw new FactoryError('mr_host_unreachable', `${this.name} did not answer: ${timedOut ? `no reply within ${REQUEST_TIMEOUT_MS / 1000} s` : this.clean((error as Error).message)}.`);
+    }
+    // The body is never needed; it is drained so the connection is let go.
+    const text = await response.text().catch(() => '');
+    if (response.status === 401) {
+      throw new FactoryError('mr_auth_failed', `${this.name} refused the token in ${this.#tokenName} (401). Check the token and its permissions.`);
+    }
+    if (response.status !== 302) {
+      let data: unknown = text;
+      try {
+        data = text === '' ? null : JSON.parse(text);
+      } catch { // not JSON: the text itself is the message
+      }
+      const said = this.hostMessage(data);
+      throw new FactoryError('mr_host_error', `${this.name} answered the request for an address with HTTP ${response.status}${said !== '' ? `: ${said}` : ''}, not a redirect.`);
+    }
+    const location = response.headers.get('location');
+    const target = location === null ? null : URL.parse(location);
+    const loopback = (host: string): boolean => host === 'localhost' || host === '[::1]' || /^127\.\d+\.\d+\.\d+$/.test(host);
+    const apiLoopback = loopback(URL.parse(this.#api)?.hostname ?? '');
+    if (target === null || !(target.protocol === 'https:' || (target.protocol === 'http:' && apiLoopback)) || target.hostname === '') {
+      throw new FactoryError('mr_host_error', `${this.name} redirected to ${location === null ? 'no address' : 'an address that is not https'}; it is not followed.`);
+    }
+    return target.href;
+  }
+
   // A reply that must be one of the expected statuses; anything else is mr_host_error.
   expect(reply: Reply, what: string, ...statuses: number[]): unknown {
     if (statuses.includes(reply.status)) {
