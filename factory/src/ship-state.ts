@@ -1,6 +1,6 @@
 // ship.json in a job directory: where the auto-ship path of a job stands (src/execution/ship-steps.ts).
 // The path's steps run in order: push (the prepared commit to origin), open_pr (the pull request),
-// wait (for a person to merge it), done. Each step's external call is recorded before it is made
+// wait (for the CI of the pushed commit, then its merge: ci and merge), done. Each step's external call is recorded before it is made
 // (status started) and the next step's pending after it, so a restart of sf serve neither skips nor
 // doubles one: a started push is pushed again (the same commit, a no-op when already there), a
 // started open_pr finds the open pull request before it creates one. Strictly parsed; written
@@ -22,6 +22,20 @@ export const PR_CLOSED = 'pr_closed';
 export const SHIP_STEPS = ['push', 'open_pr', 'wait', 'done'] as const;
 export type ShipStep = (typeof SHIP_STEPS)[number];
 
+// The CI states ship.json records at step wait: ci-gate.ts's verdicts, and unknown (a read failed).
+export const CI_STATES = ['none', 'pending', 'passed', 'failed', 'unknown'] as const;
+export type CiState = (typeof CI_STATES)[number];
+// The ship_ci event of events.jsonl (src/execution/ship-ci.ts): the CI state of the pushed commit
+// changed, with how many checks are in each state. ci_state, not state: a state field is a state change's.
+export interface ShipCiEvent {
+  type: 'ship_ci';
+  sha: string;
+  ci_state: CiState;
+  counts: { pending: number; passed: number; failed: number; missing: number };
+}
+// The longest read error ship.json keeps.
+export const CI_ERROR_CHARS = 300;
+
 const timestamp = z.iso.datetime();
 const commit = z.string().regex(/^[0-9a-f]{40,64}$/);
 const shipSchema = z.strictObject({
@@ -39,6 +53,26 @@ const shipSchema = z.strictObject({
   step_at: timestamp,
   // The last failure of a step that is tried again (a failed issue read, a failed poll); null otherwise.
   last_error: z.strictObject({ code: z.string().min(1), message: z.string(), at: timestamp }).nullable(),
+  // At step wait (src/execution/ship-ci.ts): the CI of the pinned SHA as last read. waiting_since is
+  // written once, at the first poll of that SHA, so a restart keeps the deadlines; error is the last
+  // read's failure (cut to CI_ERROR_CHARS), null after a read that worked.
+  ci: z.strictObject({
+    sha: commit,
+    waiting_since: timestamp,
+    state: z.enum(CI_STATES),
+    read_at: timestamp,
+    error: z.string().max(CI_ERROR_CHARS).nullable(),
+    checks: z.array(z.strictObject({ name: z.string(), state: z.enum(['pending', 'passed', 'failed']) })),
+  }).optional(),
+  // The merge (src/execution/ship-merge.ts): requested_at and sha written before the host's merge
+  // call, merge_commit after it, remote_branch after the branch's deletion.
+  merge: z.strictObject({
+    requested_at: timestamp,
+    sha: commit,
+    merge_commit: commit.nullable(),
+    merged: z.boolean(),
+    remote_branch: z.strictObject({ state: z.enum(['deleted', 'gone', 'kept']), reason: z.string().optional() }).nullable(),
+  }).optional(),
 });
 export type ShipRecord = z.infer<typeof shipSchema>;
 
@@ -136,6 +170,13 @@ export async function withCloses(jobs: Pick<JobStore, 'dir'>, job: Job, body: st
 // handed_over): such a job never ships by itself, the user had its change.
 export async function everHandedOver(jobs: Pick<JobStore, 'eventsPath'>, workspace: string, ticket: string): Promise<boolean> {
   return (await eventLines(jobs, workspace, ticket, ['"handover"', '"handed_over"'])).some((record) => record.type === 'handover' && record.action === 'handed_over');
+}
+
+// How the job's last merge check ended, as its merge_checked event records it (src/merge-check.ts);
+// undefined without one.
+export async function lastMergeCheckOutcome(jobs: Pick<JobStore, 'eventsPath'>, workspace: string, ticket: string): Promise<string | undefined> {
+  const last = (await eventLines(jobs, workspace, ticket, ['"merge_checked"'])).filter((record) => record.type === 'merge_checked').at(-1);
+  return typeof last?.outcome === 'string' ? last.outcome : undefined;
 }
 
 // The job's last state change as its events record it ({from, to}); undefined without one.

@@ -555,7 +555,7 @@ export type EventRecord = { ts: string; iteration: number } & (
   | { type: 'tests'; run: string; command: string; outcome: TestsOutcome; exit_code: number | null; timed_out: boolean; duration_ms: number; reason?: string; tail: string; tail_truncated?: true }
   // skills: what a job uses, once at its start (src/skills.ts); skill_missing: the Implementer's session listed no such skill (its slash command reached the model as plain text).
   | import('./skills.js').SkillsEvent | { type: 'skill_missing'; skill: string }
-  | import('./quick-fix.js').QuickFixEvent // a quick fix asked, then quick (no review) or full (the review round)
+  | import('./quick-fix.js').QuickFixEvent | import('./ship-state.js').ShipCiEvent // a quick fix asked, then quick (no review) or full (the review round); auto-ship's CI state changed
   // The merge check before sf mr merge (src/merge-check.ts): its last base commit (null: none), how it ended.
   | { type: 'merge_checked'; base_commit: string | null; outcome: 'passed' | 'failed' | 'conflict' | 'timed_out' | 'aborted'; duration_ms: number }
   // Landed on the target, then archived; how (absent: base): the pass found commit on the target, the host said merge request mr merged, or the user's Merged — archive.

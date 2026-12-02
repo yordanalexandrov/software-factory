@@ -259,6 +259,17 @@ uses your Codex login (`codex login`), not an API key. `CODEX_HOME` (Codex's own
 `~/.codex`) is read by the factory only to recognise and withhold Codex's home in the logged gate
 output; the factory never moves it.
 
+### Auto-ship
+
+In a workspace with `"auto_ship": true` the factory waits for the CI of the commit it pushed, then
+merges that commit. The token then also needs Commit statuses read and Administration read (the
+checks and the base's required checks); Actions read for the failed checks' logs.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `SF_CI_DEADLINE_MIN` | `60` | Minutes the checks of the pushed commit may take to end (or to be read) before the job stops with `ci_unknown` (or `ci_missing` when no check is there at all). A positive integer. |
+| `SF_CI_APPEAR_MIN` | `5` | Minutes a first check may take to appear before a commit without any is merged (`"ci": "none"` in the workspace) or the job stops with `ci_missing`. A positive integer, at most `SF_CI_DEADLINE_MIN`; a larger one is refused at start (`invalid_config`, naming both). |
+
 ### For tests only
 
 These keys exist for the factory's own tests. Never set them in real use: they point the factory
@@ -314,6 +325,7 @@ The top level is `{"workspaces": {<name>: <entry>}}` and, optionally, the mornin
 | `issue_import` | no | `{"on": true/false, "prefixes": [...], "site": "...", "hook": "..."}` | The factory may read this workspace's Jira issues through Claude Code's Atlassian MCP server (`atlassian`, `https://mcp.atlassian.com/v2/mcp`, which you add and sign in to in Claude Code: the factory stores no Jira token). `prefixes`: 1 to 20 issue key prefixes (`ABC` for `ABC-123`); a key with any other prefix is refused before anything runs. `site`: the Jira site's host (`example.atlassian.net`). `hook`: the absolute path of your PreToolUse allowlist hook for the Atlassian tools, which the factory runs on every call of the read and whose refusal, failure or rewrite refuses the read. The issue's images are listed by name with their links, not attached. Absent or `"on": false`: no import. Only by editing the file; the Edit keeps it. |
 | `test_command` | no | a shell command, 1 to 2,000 characters, no NUL | The factory runs it itself (`sh -c` in the job's worktree) before a job is ready: after the clean review, before the MR text. It runs in a sandbox without network, with only the worktree and a private `/tmp` writable and your credentials and the factory's files hidden ([Trust model](trust-model.md)), so the dependencies must already be installed in the worktree. Exit 0 passes; another exit or `SF_TEST_TIMEOUT_MS` sends a `Tests` Fix to the Implementer (twice at most, then `tests_failed`); exit 126 or 127, or no `bwrap` on the machine, is `tests_unavailable`. The result goes into the MR text under `### Checks`. Absent: no run. Only by editing the file; the Edit keeps it. Needs `bwrap` (bubblewrap) installed. |
 | `last_review_skill` | no | an absolute path to a folder that holds a `SKILL.md` | A last, advisory review after every clean round follows this skill (your team's way of reading a change): a read-only Claude session on `SF_REVIEW_MODEL` reads the Task file, the job's whole change and the repository and leaves comments; MR preparation commits only once it ended (at most 10 minutes). It never stops the job; a failure is recorded. The folder is copied at the job's first last review, and the job keeps that copy. Absent: no last review. Only by editing the file; the Edit keeps it. |
+| `ci` | no | `"none"`, only with `"auto_ship": true` | Auto-ship: a pushed commit that no check reported on after `SF_CI_APPEAR_MIN` is merged. Absent: such a commit stops the job with `ci_missing` ([When a job stops](when-a-job-stops.md#auto-ship-stops)). Any other value makes the file invalid; `"ci": "none"` without `"auto_ship": true` is refused at load (`invalid_config`). Only by editing the file; the Edit keeps it. |
 
 In a workspace with a GitHub `task_source`, `sf serve` shows each job's state on its issue with
 one of three state labels (`agent:working`, `agent:needs-you`, `agent:in-review`, created in the

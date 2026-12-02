@@ -92,6 +92,7 @@ const SETTLE_CHOICE = `${SETTLE_LABELS.accept} or ${SETTLE_LABELS.fix}`;
 // a stop's kind is the payload's stop_kind, so a decision never shows as an error). Each entry:
 // the card's reason, the sentence (with the job's numbers, or the words without one that is not
 // known) and the card's button. N, M, X and T come from the job.
+const openJob = (): string => 'Open the job';
 const STOPS = {
   // A GitHub job's issue changed, or was closed or lost its ready label, during a turn (src/issue-watch.ts).
   issue_changed: {
@@ -237,6 +238,31 @@ const STOPS = {
   mr_push_protected: {
     reason: 'Push refused', button: () => 'Open the job',
     sentence: (job: JobRow) => `The factory never pushes to ${job.branch}. Rename the branch on the Merge request screen, or abort.`,
+  },
+  // The auto-ship path's CI gate and merge (src/execution/ship-ci.ts, src/execution/ship-merge.ts).
+  ci_missing: {
+    reason: 'No CI', button: openJob, sentence: () => 'No check reported on the pull request\'s commit in time. Add CI, or set "ci": "none" for this workspace, then Retry.',
+  },
+  ci_unknown: {
+    reason: 'CI unknown', button: openJob, sentence: () => 'The checks could not be read, or still ran, at the deadline. Retry waits again.',
+  },
+  ci_failed: {
+    reason: 'CI failed', button: openJob, sentence: () => 'A check failed on the pull request\'s commit. Retry reads it again.',
+  },
+  ship_head_moved: {
+    reason: 'Branch moved', button: openJob, sentence: () => 'Someone pushed to the pull request\'s branch; the factory merges only the commit it pushed.',
+  },
+  ship_pr_closed: {
+    reason: 'PR closed', button: openJob, sentence: () => 'The pull request was closed without a merge. Reopen it, then Retry.',
+  },
+  ship_base_moved: {
+    reason: 'Base moved', button: openJob, sentence: () => 'The base changed and the pull request conflicts or is behind.',
+  },
+  ship_check_failed: {
+    reason: 'Merge check failed', button: openJob, sentence: () => 'The tests failed on the change merged into the base as it is now.',
+  },
+  ship_merge_refused: {
+    reason: 'Merge refused', button: openJob, sentence: () => 'GitHub refused the merge; its reason is in the job.',
   },
   // The auto-ship path's stops (src/execution/ship-steps.ts).
   ship_failed: {

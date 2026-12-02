@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { GATE_OVERRIDE_CODES, LEDGER_ACCEPT_CODES, MR_RETRY_CODES } from '../src/execution.js';
 import { type Job, JobStore, type ReviewRecord } from '../src/jobs.js';
 import type { LedgerEntry } from '../src/ledger.js';
-import { ACTION_IDS, canonicalStop, codesWith, codesWithAction, type JobFacts, jobActions, NO_FACTS, settleCodes, settleEntries, STOP_CODES, stopFields, STOPS } from '../src/stops.js';
+import { ACTION_IDS, canonicalStop, codesWith, codesWithAction, type JobFacts, jobActions, NO_FACTS, settleCodes, settleEntries, SHIP_STOP_CODES, STOP_CODES, stopFields, STOPS } from '../src/stops.js';
 import { call, newEnv, newRepo, putTask, reviewScript, runCli, script, serve, stop, waitFor } from './support/harness.js';
 
 const NOW = new Date('2026-11-07T10:00:00.000Z');
@@ -236,7 +236,7 @@ test('the derived lists: settleCodes, codesWith and the Execution\'s constants a
   // sf retry takes every code of a row with Retry, aliases included, and only those, in the order
   // it has always named them; ship_failed's Retry is the auto-ship path's own.
   assert.deepEqual(MR_RETRY_CODES, ['fetch_failed', 'mr_serve_restarted', 'mr_interrupted', 'mr_commit_failed', 'mr_rebase_failed', 'mr_failed', 'guard_hit', 'guard_terms_invalid', 'guard_failed', 'tests_unavailable', 'builds_on_not_ready']);
-  assert.deepEqual([...MR_RETRY_CODES, 'ship_failed'].sort(), STOP_CODES.filter((code) => STOPS[code].actions.some((candidate) => candidate.id === 'retry')).flatMap((code) => [code, ...STOPS[code].aliases]).sort());
+  assert.deepEqual([...MR_RETRY_CODES, 'ship_failed', ...SHIP_STOP_CODES].sort(), STOP_CODES.filter((code) => STOPS[code].actions.some((candidate) => candidate.id === 'retry')).flatMap((code) => [code, ...STOPS[code].aliases]).sort());
   assert.equal(reason(stopped('ship_failed'), 'retry'), '');
   for (const code of MR_RETRY_CODES) {
     assert.equal(reason(stopped(code), 'retry'), '', code);
@@ -251,6 +251,21 @@ test('the derived lists: settleCodes, codesWith and the Execution\'s constants a
 });
 
 const ITEM = { path: 'README.md', problem: 'It greets the world.', expected: 'It greets the reader.', severity: 'major' };
+
+test('GHA-80: the CI gate\'s and the merge\'s stops are each their own row, after mr_push_protected, with Retry and Abort; none is in MR_RETRY_CODES', () => {
+  assert.deepEqual([...SHIP_STOP_CODES], ['ci_missing', 'ci_unknown', 'ci_failed', 'ship_head_moved', 'ship_pr_closed', 'ship_base_moved', 'ship_check_failed', 'ship_merge_refused']);
+  const at = STOP_CODES.indexOf('mr_push_protected');
+  assert.deepEqual(STOP_CODES.slice(at + 1, at + 1 + SHIP_STOP_CODES.length), [...SHIP_STOP_CODES]);
+  for (const code of SHIP_STOP_CODES) {
+    assert.equal(canonicalStop(code, 'x', NOW), code, code);
+    assert.deepEqual(STOPS[code].kind, 'error', code);
+    assert.deepEqual(STOPS[code].aliases, [], code);
+    assert.deepEqual(STOPS[code].actions.map((action) => [action.id, action.label, action.precondition]), [['retry', 'Retry', 'always'], ['abort', 'Abort…', 'always']], code);
+    assert.equal(MR_RETRY_CODES.includes(code), false, code);
+    assert.equal(reason(stopped(code), 'retry'), '', code);
+    assert.deepEqual(shown(stopped(code)), ['*retry:Retry', '!abort:Abort…'], code);
+  }
+});
 
 test('flow: a settlement at a churn stop (review_churn, settle resumes false) is recorded and the job stays needs_human', async () => {
   const env = await newEnv('stops-churn-settle', { SF_REVIEW: 'on' });

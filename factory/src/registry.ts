@@ -24,7 +24,8 @@
 // repository's issues, keyed <prefix>-<number>, with the state labels' names; absent: the Task
 // files, as always) and an optional `auto_ship` (src/execution/ship-steps.ts: a Clean job is pushed,
 // its pull request opened and its merge awaited without the user; only with the GitHub task source;
-// absent: false) and an optional `simplify` (offer or decline: whether the simplification pass's
+// absent: false) and an optional `ci` ("none", only with auto_ship: a pushed commit no check
+// reported on is merged, src/execution/ship-ci.ts; absent: such a commit stops the job) and an optional `simplify` (offer or decline: whether the simplification pass's
 // suggestions stop the job for the user; absent: decline with auto_ship, else offer). The registry
 // is read at each use, so a change applies to the next read.
 import { mkdir, readFile, realpath } from 'node:fs/promises';
@@ -135,6 +136,9 @@ export type SimplifyPolicy = (typeof SIMPLIFY_POLICIES)[number];
 
 // The hand-over settings: checkout hands a job ready for review over to the
 // workspace's checkout; off leaves it in ready_for_human_review.
+// The registry's "ci" values: none, the CI gate merges a pushed commit no check reported on.
+export const CI_MODES = ['none'] as const;
+
 export const HANDOFF_MODES = ['checkout', 'off'] as const;
 export type HandoffMode = (typeof HANDOFF_MODES)[number];
 // The handoff_skipped code of a job that was not handed over because hand-over is off:
@@ -242,6 +246,7 @@ const registrySchema = z.strictObject({
       issue_import: issueImportSchema.optional(),
       task_source: taskSourceSchema.optional(),
       auto_ship: z.boolean().optional(),
+      ci: z.enum(CI_MODES).optional(),
       simplify: z.enum(SIMPLIFY_POLICIES).optional(),
     }),
   ),
@@ -440,6 +445,9 @@ export interface Workspace {
   // "auto_ship": true in workspaces.json (only with the GitHub task source): a Clean job is pushed,
   // its pull request opened and its merge awaited by sf serve (src/execution/ship-steps.ts); absent otherwise.
   autoShip?: true;
+  // "ci": "none" in workspaces.json (only with auto_ship): a pushed commit no check reported on
+  // after SF_CI_APPEAR_MIN is merged (src/execution/ship-ci.ts); absent: false, as every absent key here.
+  ciNone?: boolean;
   // The resolved simplify setting (workspaceSimplify), set when the entry has simplify or auto_ship;
   // absent: offer. Read it through simplifyPolicy.
   simplify?: SimplifyPolicy;
@@ -484,6 +492,11 @@ export function parseRegistry(text: string): Registry {
   const shipless = Object.entries(parsed.data.workspaces).filter(([, entry]) => entry.auto_ship === true && entry.task_source === undefined).map(([name]) => name);
   if (shipless.length > 0) {
     throw new FactoryError('registry_invalid', `${REGISTRY_FILE} is invalid: ${shipless.map((name) => `workspaces.${name}.auto_ship: auto-ship needs the GitHub task source (task_source)`).join('; ')}.`);
+  }
+  // "ci": "none" lets the auto-ship path's CI gate merge a commit no check reported on: only with auto_ship.
+  const ciless = Object.entries(parsed.data.workspaces).filter(([, entry]) => entry.ci !== undefined && entry.auto_ship !== true).map(([name]) => name);
+  if (ciless.length > 0) {
+    throw new FactoryError('invalid_config', `${REGISTRY_FILE}: ${ciless.map((name) => `workspaces.${name}: "ci": "none" needs "auto_ship": true`).join('; ')}.`);
   }
   return parsed.data;
 }
@@ -542,6 +555,7 @@ export async function resolveWorkspace(name: string, dir = configDir()): Promise
       ...(entry.last_review_skill !== undefined ? { lastReviewSkill: entry.last_review_skill } : {}),
       ...(taskSource !== undefined ? { taskSource } : {}),
       ...(entry.auto_ship === true ? { autoShip: true as const } : {}),
+      ...(entry.ci === 'none' ? { ciNone: true } : {}),
       // The default offer stays implicit (simplifyPolicy reads it), as every absent key here.
       ...(entry.simplify !== undefined || entry.auto_ship === true ? { simplify: workspaceSimplify(entry) } : {}),
     };

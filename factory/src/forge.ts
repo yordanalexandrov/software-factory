@@ -114,6 +114,9 @@ export interface MergeRequestStatus extends MergeRequest {
   conflicts?: boolean;
   behind?: number;
   pipeline?: PipelineSummary;
+  // GitHub's head.sha: the commit the pull request's branch is at (a 40 to 64 hex commit); GitLab
+  // leaves it out.
+  head?: string;
 }
 
 export type MergedRequest = MergeRequest & { merged_at: string; merge_commit?: string };
@@ -454,8 +457,9 @@ function githubForge(client: HostClient, path: string): Forge {
       }
       const conflicts = data.mergeable === false || mergeableState === 'dirty';
       const mergeCommit = state === 'merged' ? commitOf(data.merge_commit_sha) : undefined;
+      const head = commitOf(sha);
       return {
-        ...numberedPull, draft, mergeable,
+        ...numberedPull, draft, mergeable, ...(head !== undefined ? { head } : {}),
         ...(reason !== undefined ? { reason } : {}), ...(summary !== undefined ? { checks: summary.checks } : {}), ...(mergeCommit !== undefined ? { merge_commit: mergeCommit } : {}),
         ...(conflicts ? { conflicts } : {}), ...(behind !== undefined ? { behind } : {}), ...(summary !== undefined ? { pipeline: summary.pipeline } : {}),
       };

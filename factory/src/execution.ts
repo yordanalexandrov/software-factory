@@ -160,7 +160,7 @@ export class Execution implements RunnerWork {
       start,
     });
     const control = new ControlPart(store, locks, sessions, runner, settings, stop, { handover, mr, reviews, start, turns });
-    const ship = new ShipPart(store, locks, runner, notice, settings, mr, options.shipPollMs);
+    const ship = new ShipPart(store, locks, runner, notice, settings, mr, { sessions, stop }, options.shipPollMs);
     core.bindClearAfter((workspace, except, log) => handover.clearAfter(workspace, except, log));
     wired = { turns, mr, control };
     this.#parts = { start, turns, reviews, mr, handover, control, status, ship };

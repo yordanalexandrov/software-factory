@@ -243,6 +243,27 @@ test('saveRegistry, resolveWorkspace and editedEntry (GHA-20): a save writes no 
   assert.deepEqual(editedEntry({ read_checkout: '/srv/a', task_source: source }, edit), { read_checkout: '/srv/b', task_source: source });
 });
 
+test('parseRegistry, resolveWorkspace and editedEntry (GHA-80): "ci": "none" with auto_ship resolves ciNone true; without auto_ship invalid_config; any other value refused; absent resolves no ciNone (false); the Edit keeps it', async () => {
+  const source = { kind: 'github-issues', prefix: 'GH' };
+  const entry = (extra: Record<string, unknown>): string => JSON.stringify({ workspaces: { app: { read_checkout: '/srv/app', task_source: source, ...extra } } });
+  assert.deepEqual(parseRegistry(entry({ auto_ship: true, ci: 'none' })).workspaces.app!.ci, 'none');
+  for (const extra of [{ ci: 'none' }, { auto_ship: false, ci: 'none' }]) {
+    assert.throws(() => parseRegistry(entry(extra)), (error: unknown) => error instanceof FactoryError && error.code === 'invalid_config'
+      && error.message === 'workspaces.json: workspaces.app: "ci": "none" needs "auto_ship": true.', JSON.stringify(extra));
+  }
+  for (const ci of ['required', 'off', true, '']) {
+    assert.throws(() => parseRegistry(entry({ auto_ship: true, ci })), (error: unknown) => error instanceof FactoryError && error.code === 'registry_invalid' && /workspaces\.app\.ci/.test(error.message), String(ci));
+  }
+  const dir = join(temp, 'resolve-ci');
+  await saveRegistry({ workspaces: { none: { read_checkout: repo, task_source: { kind: 'github-issues', prefix: 'GH' }, auto_ship: true, ci: 'none' }, unset: { read_checkout: repo, task_source: { kind: 'github-issues', prefix: 'GH' }, auto_ship: true } } }, dir);
+  assert.equal((await resolveWorkspace('none', dir)).ciNone, true);
+  const unset = await resolveWorkspace('unset', dir);
+  assert.equal(unset.ciNone ?? false, false);
+  assert.equal(Object.hasOwn(unset, 'ciNone'), false);
+  const edit = { read_checkout: '/srv/b', description: '', app: '', handoff: 'default', color: 'auto', digest: { track: false, my_work: false } } as const;
+  assert.deepEqual(editedEntry({ read_checkout: '/srv/a', auto_ship: true, ci: 'none' }, edit), { read_checkout: '/srv/b', auto_ship: true, ci: 'none' });
+});
+
 test('setWorkspaceAutoPlanner (SF-301): on writes auto_planner true, off removes the key and keeps the others, an unknown name is workspace_not_found', async () => {
   const dir = join(temp, 'set-auto-planner');
   await saveRegistry({ workspaces: { app: { read_checkout: repo, notify: 'brief', auto_queue: true } } }, dir);

@@ -98,6 +98,22 @@ test('SF_SMOKE_PROBE_ALLOW: ignored for the default state directory, SF_STATE_DI
   }
 });
 
+test('SF_CI_DEADLINE_MIN and SF_CI_APPEAR_MIN (GHA-80): defaults 60 and 5; set values read; zero, a non-number and an appear value above the deadline are invalid_config', () => {
+  const base = { HOME: '/home/u', SF_STATE_DIR: '/tmp/sf-config-test-state' };
+  const defaults = loadConfig(base);
+  assert.deepEqual([defaults.ciDeadlineMin, defaults.ciAppearMin], [60, 5]);
+  const set = loadConfig({ ...base, SF_CI_DEADLINE_MIN: '90', SF_CI_APPEAR_MIN: '10' });
+  assert.deepEqual([set.ciDeadlineMin, set.ciAppearMin], [90, 10]);
+  assert.deepEqual([loadConfig({ ...base, SF_CI_DEADLINE_MIN: '5' }).ciDeadlineMin, loadConfig({ ...base, SF_CI_DEADLINE_MIN: '' }).ciDeadlineMin], [5, 60]);
+  for (const [name, value] of [['SF_CI_DEADLINE_MIN', '0'], ['SF_CI_APPEAR_MIN', '0'], ['SF_CI_DEADLINE_MIN', 'an hour'], ['SF_CI_APPEAR_MIN', '2.5'], ['SF_CI_APPEAR_MIN', '-1']] as const) {
+    assert.throws(() => loadConfig({ ...base, [name]: value }), (error: unknown) => error instanceof FactoryError && error.code === 'invalid_config'
+      && error.message === `${name} must be a positive integer, got "${value}".`, `${name}=${value}`);
+  }
+  assert.throws(() => loadConfig({ ...base, SF_CI_DEADLINE_MIN: '4' }), (error: unknown) => error instanceof FactoryError && error.code === 'invalid_config'
+    && error.message === 'SF_CI_APPEAR_MIN (5) must not be greater than SF_CI_DEADLINE_MIN (4).');
+  assert.throws(() => loadConfig({ ...base, SF_CI_DEADLINE_MIN: '30', SF_CI_APPEAR_MIN: '31' }), /SF_CI_APPEAR_MIN \(31\) must not be greater than SF_CI_DEADLINE_MIN \(30\)/);
+});
+
 test('SF_CLAUDE_REVIEW and SF_MAX_ITERATIONS (SF-131): defaults ticket and 3; always is read; any other value is invalid_config', () => {
   const base = { HOME: '/home/u', SF_STATE_DIR: '/tmp/sf-config-test-state' };
   const defaults = loadConfig(base);

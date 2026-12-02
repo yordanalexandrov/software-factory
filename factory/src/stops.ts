@@ -47,6 +47,8 @@ const ABORT = action('abort', 'Abort…');
 const RESTART = action('restart', 'Restart…');
 const ACCEPT = action('accept', 'Accept and prepare MR', 'clean_review');
 const RETRY = action('retry', 'Retry', 'retryable');
+// The Retry of the auto-ship path's CI and merge stops: the ship path's own (src/execution/ship-steps.ts).
+const RETRY_SHIP = action('retry', 'Retry', 'always');
 // The buttons of a ledger entry to settle (sf settle <id> accept|fix): the page's SETTLE_LABELS
 // (web/board.ts) has the same words, and the explanation's answers name them.
 export const SETTLE_LABELS: Readonly<Record<Decision, string>> = { accept: 'Accept risk', fix: 'Must fix' };
@@ -101,6 +103,16 @@ export const STOPS = {
   mr_push_failed: row('error', [action('approve', 'Push again'), ABORT]),
   // Renaming the branch is on the Merge request screen.
   mr_push_protected: row('error', [ABORT]),
+  // The auto-ship path's CI gate and merge (src/execution/ship-ci.ts, src/execution/ship-merge.ts):
+  // Retry returns the job to shipping at the step ship.json recorded (SHIP_STOP_CODES).
+  ci_missing: row('error', [RETRY_SHIP, ABORT]),
+  ci_unknown: row('error', [RETRY_SHIP, ABORT]),
+  ci_failed: row('error', [RETRY_SHIP, ABORT]),
+  ship_head_moved: row('error', [RETRY_SHIP, ABORT]),
+  ship_pr_closed: row('error', [RETRY_SHIP, ABORT]),
+  ship_base_moved: row('error', [RETRY_SHIP, ABORT]),
+  ship_check_failed: row('error', [RETRY_SHIP, ABORT]),
+  ship_merge_refused: row('error', [RETRY_SHIP, ABORT]),
   // The auto-ship path (src/execution/ship-steps.ts): a step failed (Retry takes it on again), or
   // the pull request was closed without its merge.
   ship_failed: row('error', [RETRY, ABORT]),
@@ -111,6 +123,12 @@ export const STOPS = {
 
 export type StopCode = keyof typeof STOPS;
 export const STOP_CODES = Object.keys(STOPS) as StopCode[];
+
+// The stops of the auto-ship path's CI gate and merge, in the table's order: their Retry is the
+// ship path's (src/execution/ship-steps.ts), never MR preparation's.
+export const SHIP_STOP_CODES = [
+  'ci_missing', 'ci_unknown', 'ci_failed', 'ship_head_moved', 'ship_pr_closed', 'ship_base_moved', 'ship_check_failed', 'ship_merge_refused',
+] as const satisfies readonly StopCode[];
 const rowOf = (code: StopCode): StopRow => STOPS[code];
 
 const ALIASES: ReadonlyMap<string, StopCode> = new Map(STOP_CODES.flatMap((code) => rowOf(code).aliases.map((alias) => [alias, code] as const)));
