@@ -14,13 +14,12 @@
 // Exit codes: 0 ok, 1 error, 2 usage.
 import { spawn } from 'node:child_process';
 import { basename, dirname, join, relative, resolve } from 'node:path';
-import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { open, readFile, realpath } from 'node:fs/promises';
 import { addAttachment, checkSize, removeAttachment } from './attachments.js';
 import { openInBrowser } from './browser.js';
-import { type Config, DEFAULT_TEST_TIMEOUT_MS, envFilePath, gateConfig, gateLevelSetting, handoffSetting, healthSetting, keepAwakeSetting, loadConfig, loadEnvFile, planningDir, rulesMaxBytes, stateDir, tunnelSetting } from './config.js';
+import { claudeExecutable, type Config, DEFAULT_TEST_TIMEOUT_MS, envFilePath, gateConfig, gateLevelSetting, handoffSetting, healthSetting, keepAwakeSetting, loadConfig, loadEnvFile, planningDir, rulesMaxBytes, stateDir, tunnelSetting } from './config.js';
 import { DigestStore, Digests } from './digest-run.js';
 import { DigestSchedule } from './digest-schedule.js';
 import {
@@ -33,6 +32,7 @@ import { importIssue } from './issue-import.js';
 import { Execution, type ExecutionOptions, MERGED_EVERY_MS, MERGED_FIRST_MS, type Retired, type StateListener } from './execution.js';
 import { startFindingsRefresh } from './findings-checklist.js';
 import { checkForgeToken, chooseForge, forgeSettings } from './forge.js';
+import { FeedbackLoop } from './github-feedback-loop.js';
 import { codexVersion } from './gate.js';
 import { checkTerms, commitsToCheck, type CommitSpec, type GuardHit, hitReport, installHook, scanBranch, scanChange, scanCommits, scanMrText, worktreeTree } from './guard.js';
 import { existsSync } from 'node:fs';
@@ -194,10 +194,11 @@ async function serve(options: { tunnel?: 'off' } = {}): Promise<{ dashboard: URL
       void runQueue.schedule();
     }
   };
-  // A job of the ticket that runs (non-terminal, not paused) cancels its automatic Task checks.
-  let autoChecks: AutoChecks | undefined;
+  // A job of the ticket that runs (non-terminal, not paused) cancels its automatic Task checks; a
+  // GitHub issue's job is shown on the issue (feedback, built after recovery).
+  let autoChecks: AutoChecks | undefined, feedback: FeedbackLoop | undefined;
   const onStateChange: StateListener = (job, from, lines) => {
-    autoChecks?.jobChanged(job);
+    [autoChecks, feedback].forEach((listener) => void listener?.jobChanged(job));
     notify(job, from, lines);
     dashboard?.onStateChange(job, from);
     reschedule(job, from);
@@ -258,6 +259,8 @@ async function serve(options: { tunnel?: 'off' } = {}): Promise<{ dashboard: URL
       if (!settled.auto && settled.record !== undefined && recordVerdict(settled.record) === 'ready') {
         queueByItself(workspace, ticket, settled.record);
       }
+      // A GitHub issue whose check ended not ready is told so on the issue.
+      void feedback?.checkSettled(workspace, ticket, settled.record);
       // A queued ticket may be ready after this check.
       void runQueue.schedule();
     },
@@ -304,6 +307,7 @@ async function serve(options: { tunnel?: 'off' } = {}): Promise<{ dashboard: URL
     }
     atStart = await markerAtServeStart(config.stateDir);
     await execution.recover({ startRunners: !atStart.gated });
+    feedback = new FeedbackLoop({ jobs, resolve: (name) => resolveWorkspace(name), forge: config.forge, stateDir: config.stateDir, configDir: configDir(), envFile: envFilePath() });
     // A note suggest_changes stored reaches the open pages of its job, as the Explainer's onWritten does.
     server = await startServer(port, config.stateDir, handbook, await packageVersion(), execution, checks, history, runQueue, autoChecks, (workspace, ticket) => dashboard?.refreshJob(workspace, ticket));
     boundMcpPort = server.port;
@@ -376,7 +380,7 @@ async function serve(options: { tunnel?: 'off' } = {}): Promise<{ dashboard: URL
   // awaiting_review or preparing_mr may free a hand-over that met the sandbox's config lock, and so may sf
   // serve's start. The run queue hears of both: a runner's job that reached ready_for_human_review frees a slot.
   const followed = followJobs(jobs, (job, from) => {
-    autoChecks?.jobChanged(job);
+    [autoChecks, feedback].forEach((listener) => void listener?.jobChanged(job));
     explainer.jobChanged(job);
     dashboard?.onStateChange(job, from);
     execution.afterJobChange(job, from).catch((error: unknown) => console.error(error));
@@ -409,8 +413,13 @@ async function serve(options: { tunnel?: 'off' } = {}): Promise<{ dashboard: URL
   }
   explainer.start().catch((error: unknown) => console.error(error));
   // The pass of merged jobs: a minute after the start, then every 10 minutes; the archived jobs leave every page.
-  const archiveMerged = (): void => void execution.archiveMergedJobs().then((done) => done.forEach((job) => dashboard?.onStateChange(job, job.state)), (error: unknown) => console.error(error));
+  // A GitHub issue of an archived job loses its state label (feedback).
+  const archiveMerged = (): void => void execution.archiveMergedJobs().then((done) => done.forEach((job) => {
+    dashboard?.onStateChange(job, job.state);
+    void feedback?.jobChanged(job);
+  }), (error: unknown) => console.error(error));
   const mergedTimers = [setTimeout(archiveMerged, MERGED_FIRST_MS).unref(), setInterval(archiveMerged, MERGED_EVERY_MS).unref()];
+  void feedback?.start(); // each GitHub issue in step with its job now, then every 10 minutes (src/github-feedback-loop.ts)
   const findingsRefresh = startFindingsRefresh(config); // each workspace's findings checklist, once a day (SF_FINDINGS_CHECKLIST)
   // The laptop stays awake while a job runs (src/keep-awake.ts), unless SF_KEEP_AWAKE=off.
   const keepAwake = keepAwakeOn ? new KeepAwake({ intervalMs: KEEP_AWAKE_EVERY_MS, jobs: () => jobs.list(), command: KEEP_AWAKE_COMMAND }) : undefined;
@@ -441,6 +450,7 @@ async function serve(options: { tunnel?: 'off' } = {}): Promise<{ dashboard: URL
     upkept.close();
     keepAwake?.stop();
     mergedTimers.forEach((timer) => clearTimeout(timer));
+    feedback?.stop();
     findingsRefresh?.close();
     // The waits of sf coordinator wait-request end first: their open connections would hold the socket's close.
     endRequestWaits();
@@ -906,19 +916,6 @@ async function info(args: string[]): Promise<void> {
   console.log(`\njobs${all.length === 0 ? ': none' : ''}`);
   if (all.length > 0) {
     console.log(table(await statusRows(jobs, all, new Date())));
-  }
-}
-
-// The Claude CLI the factory runs (for the logins check): SF_CLAUDE, else the Agent SDK's own
-// binary for this platform, else claude on PATH.
-function claudeExecutable(config: Config): string {
-  if (config.claudePath !== undefined) {
-    return config.claudePath;
-  }
-  try {
-    return createRequire(import.meta.url).resolve(`@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}/claude`);
-  } catch { // no SDK binary for this platform: claude on PATH
-    return 'claude';
   }
 }
 

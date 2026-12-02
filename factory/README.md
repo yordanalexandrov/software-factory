@@ -743,7 +743,7 @@ relative one is one warning at start, and the dashboard then shows none.
 | `SF_NOTIFY_ITERATIONS` | off | `on` also notifies `awaiting_review` (each published iteration). |
 | `SF_NTFY_URL` | unset | Full ntfy topic URL, e.g. `https://ntfy.sh/<topic>`; unset disables ntfy. |
 | `SF_NTFY_TOKEN` | unset | Sent as `Authorization: Bearer <token>` to a server that needs it. |
-| `SF_GITHUB_TOKEN` | unset | The GitHub token of the merge request actions (SF-048): a fine-grained token on the repository with Pull requests read and write, Contents read and write (write for `sf mr merge` and the deletion of the merged branch), Checks read for `sf mr status`; for a workspace with `task_source` (section Workspace registry), also Metadata read (the repository's default branch, a collaborator's permission) and Issues read (the issues and their blockers). Sent only as `Authorization: Bearer <token>` to `https://api.github.com`. Unset turns the actions off for workspaces on `github.com`, saying so. |
+| `SF_GITHUB_TOKEN` | unset | The GitHub token of the merge request actions (SF-048): a fine-grained token on the repository with Pull requests read and write, Contents read and write (write for `sf mr merge` and the deletion of the merged branch), Checks read for `sf mr status`; for a workspace with `task_source` (section Workspace registry), also Metadata read (the repository's default branch, a collaborator's permission) and Issues read and write (the issues and their blockers; the labels and comments of the issue feedback, section Workspace registry, GitHub feedback). Sent only as `Authorization: Bearer <token>` to `https://api.github.com`. Unset turns the actions off for workspaces on `github.com`, saying so. |
 | `SF_GITLAB_TOKEN` | unset | The GitLab token (scope `api`) of the merge request actions, sent only as `Authorization: Bearer <token>` to the GitLab API of `gitlab.com` or of the host of `SF_GITLAB_URL`, never to another host. A read-only token (`read_api`) is enough for `sf mr status` (Refresh MR status, which also finds a merge request you opened yourself), `sf mr list` and `sf mr comments`; Create merge request and Merge need `api`. Unset turns the actions off for GitLab workspaces. |
 | `SF_GITLAB_URL` | unset (`https://gitlab.com/api/v4` for `gitlab.com`) | Required for a self-hosted GitLab: its API base, such as `https://git.example.com/api/v4` (`http` only on loopback, so the token never travels in cleartext: any other `http` URL is refused at start). Without it, a host other than `github.com` and `gitlab.com` is refused (`mr_host_unsupported`, naming the URL to set). Set, the GitLab token goes to this URL only, and only for workspaces whose origin is on its host name; other hosts, `gitlab.com` included, are refused (`mr_host_unsupported`). |
 | `SF_GITHUB_API` | `https://api.github.com` | Tests only: the fake GitHub on loopback (`127.0.0.1`, `localhost` or `[::1]`); any other host is refused at start. |
@@ -7038,7 +7038,8 @@ name alone, so a crafted link cannot pose as the site's.
 A workspace with `task_source` (section [Workspace registry](#workspace-registry)) has a GitHub
 issue task source (`src/github-source.ts`): it reads the Task of an issue of the checkout's
 `origin` repository with `SF_GITHUB_TOKEN` (section [Environment](#environment)), with `GET`
-requests only. The workspace's tickets are its issues: `sf start`, the board's Start and the Task
+requests only; the one writer of the issue is `sf serve`'s issue feedback (section
+[GitHub feedback](#github-feedback)). The workspace's tickets are its issues: `sf start`, the board's Start and the Task
 check read the issue's Task through the source, and its jobs work from their frozen Task (below).
 
 **Started by hand and by the run queue.** A GitHub ticket starts by a person's `sf start
@@ -7229,8 +7230,8 @@ character or a space at either end, and the five names, after the defaults, must
 when compared case-insensitively; an unknown `kind` or field, a bad prefix or a bad or repeated
 label makes the file invalid (`registry_invalid`, naming the path). The file keeps what you wrote
 (the defaults are filled in on reading only). The repository is the checkout's `origin` on
-`github.com`, read through `SF_GITHUB_TOKEN` (section Environment); nothing uses the key yet beyond
-reading it. Edit the file to set it (the Edit keeps it); it is read at each use. An older factory
+`github.com`, read through `SF_GITHUB_TOKEN` (section Environment); the state labels and the
+comments the factory writes on an issue are below ([GitHub feedback](#github-feedback)). Edit the file to set it (the Edit keeps it); it is read at each use. An older factory
 refuses a registry with the key as invalid. The optional `rules_skip` (SF-059: a list of globs) names the
 repository rule files not given to the agents (section Coding rules); edit the file to set it.
 The optional `description`, `app` and `digest: {track, my_work}`, and the top-level `digest`
@@ -7240,6 +7241,64 @@ changes an existing workspace's path, description, app, hand-over, colour, label
 name stays; `work_checkout`, `rules_skip`, `guard`, `test_command`, `last_review_skill`, `notify`, `auto_queue`, `auto_planner`, `issue_import` and `task_source` are kept): its body has every field, `""` removes the
 description, the app and the label, `"default"` the handoff, `"auto"` the color, and a body without
 `label` keeps the label; the path is checked as Add checks it, and a path change while the workspace has a live job is `workspace_busy`.
+
+### GitHub feedback
+
+The issue a job of a workspace with `task_source` works on shows the job's state
+(`src/github-feedback.ts`, `src/github-feedback-loop.ts`): one factory state label at a time and
+one comment per event. The three state labels are the `working`, `needs_you` and `in_review` names
+of `task_source`'s `labels` (above, with their defaults `agent:working`, `agent:needs-you` and
+`agent:in-review`); the factory creates each in the repository on first use (blue, orange and
+green, described "Set by the software factory") and leaves an existing one as it is.
+
+| Job state | Label | Comment |
+| --- | --- | --- |
+| `starting`, `working`, `awaiting_review`, `preparing_mr`, `paused`, `waiting_limit` | working | none |
+| `needs_human`, `failed` | needs you | the stop's code, its message (at most 2,000 characters) and that the board decides what happens next; one per stop |
+| `ready_for_human_review`, `handed_over` | needs you | the change is ready for review on the board, with its branch; one per prepared commit |
+| `pushed` with its pull request open | in review | `Pull request: <url>` |
+| `pushed` otherwise (no pull request, merged, closed) | none | none |
+| `aborted` | none | the job was aborted; the issue stays claimed (section [GitHub issues](#github-issues), Claims): the factory does not start it again by itself until a Retry on the board (queueing it again) releases the claim or the issue's title or body changes |
+
+A job sync removes the factory's other state labels and adds the one due; it never touches any
+other label, the ready label included. Each comment's first line is the marker
+`<!-- software-factory:<key> -->`; a comment is posted only when no comment by the token's own
+login (`GET /user`) starts with its marker, so a repeated sync posts nothing and a marker in
+someone else's comment does not count. The factory never edits or deletes a comment, and writes
+no title, body or state. Every comment's text loses the environment's values and keys (the
+redaction of the reviewers' output) and every term of the guard (the secrets, and in a workspace
+with `"guard": true` the names of your other workspaces) before it leaves; when a term is still
+found, or a label name matches one, nothing is written (`guard_hit`). Texts are cut at 60,000
+characters.
+
+Only `sf serve` writes, never a job's runner: it syncs an issue on every state change of its job
+(its own and the runners'), reading the job again when the sync runs, one sync of an issue at a
+time, at most 4 issues at once. At its start, and then every 10 minutes, it syncs every ticket
+of every GitHub workspace that has a job (live or archived) or a pending write, so a restart or a GitHub outage leaves no issue behind and posts no
+comment twice. A job that is archived (Archive, Merged — archive, or the pass of merged jobs that
+finds a pull request merged on GitHub) leaves its issue without a state label. What outlives a
+live job, the archived job's last write and a not-ready check's, is kept in
+`<state>/issue-feedback.json` (`{version: 1, entries: [{workspace, ticket, source, at, comment?,
+done}]}`, one entry per ticket) until it is written, so a refused write is retried by the next pass
+and after a restart, and written once; an invalid file stops the syncs that need it
+(`feedback_state_invalid` in the log). Of the live job, the archived job and the not-ready check,
+the newest decides what the issue shows. Every request goes to the checkout's `origin` repository with `SF_GITHUB_TOKEN`
+(Issues read and write), never to a repository named by an issue or a job.
+
+**The not-ready path.** A Task check of a GitHub ticket that ends `not_ready` posts one comment
+(the findings, at most 20, and to fix the issue and put the ready label back), removes the ready
+label, sets the needs-you label and removes the other two state labels; it is the one write that
+removes the ready label. Every label name and the comment pass the guard before the first write.
+Once written, it is not written again: the ready label you put back stays, and an older finished
+job of the ticket does not take the labels back; a newer job or a ready check ends it. A ready or
+failed check writes nothing.
+
+**Failures.** A failed sync (GitHub refusing or not answering, the guard, an unreadable job) is
+one line in `sf serve`'s log (`journalctl --user -u software-factory`) naming the workspace, the
+ticket and the error's code, never a matched term; it changes no job, shows nothing on the board,
+and the next change or the next 10-minute pass tries again; an unreadable job fails its own
+ticket's sync only. A workspace without `task_source`
+sees no request and no log line.
 
 ## Norms
 

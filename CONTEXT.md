@@ -98,6 +98,11 @@ sf serve's timed read of a GitHub Workspace's Ready issues, which adds them to t
 out those no longer ready.
 _Avoid_: sync, import, polling job
 
+**Issue feedback**:
+The labels and comments the factory writes on a GitHub issue it works on: one state label at a
+time, one comment per event, through the guard.
+_Avoid_: issue sync, status mirroring
+
 **Ticket draft**:
 A Task file as the Dashboard writes it for a new Ticket before the Context owner has planned: the
 front matter, the title heading, a `## Status: waiting for the Context owner` line and a note (the
