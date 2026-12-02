@@ -315,6 +315,12 @@ The top level is `{"workspaces": {<name>: <entry>}}` and, optionally, the mornin
 | `test_command` | no | a shell command, 1 to 2,000 characters, no NUL | The factory runs it itself (`sh -c` in the job's worktree) before a job is ready: after the clean review, before the MR text. It runs in a sandbox without network, with only the worktree and a private `/tmp` writable and your credentials and the factory's files hidden ([Trust model](trust-model.md)), so the dependencies must already be installed in the worktree. Exit 0 passes; another exit or `SF_TEST_TIMEOUT_MS` sends a `Tests` Fix to the Implementer (twice at most, then `tests_failed`); exit 126 or 127, or no `bwrap` on the machine, is `tests_unavailable`. The result goes into the MR text under `### Checks`. Absent: no run. Only by editing the file; the Edit keeps it. Needs `bwrap` (bubblewrap) installed. |
 | `last_review_skill` | no | an absolute path to a folder that holds a `SKILL.md` | A last, advisory review after every clean round follows this skill (your team's way of reading a change): a read-only Claude session on `SF_REVIEW_MODEL` reads the Task file, the job's whole change and the repository and leaves comments; MR preparation commits only once it ended (at most 10 minutes). It never stops the job; a failure is recorded. The folder is copied at the job's first last review, and the job keeps that copy. Absent: no last review. Only by editing the file; the Edit keeps it. |
 
+In a workspace with a GitHub `task_source`, `sf serve` shows each job's state on its issue with
+one of three state labels (`agent:working`, `agent:needs-you`, `agent:in-review`, created in the
+repository on first use) and one comment per event, through the redaction and the guard. The
+`working`, `needs_you` and `in_review` keys of `task_source`'s `labels` rename them; see
+[GitHub feedback](../../factory/README.md#github-feedback) in the factory's README.
+
 The top-level `digest` sets the morning digest; every key is optional:
 
 | Field | Default | Meaning |

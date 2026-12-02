@@ -2,6 +2,7 @@
 import type { SandboxSettings } from '@anthropic-ai/claude-agent-sdk';
 import { createHash } from 'node:crypto';
 import { accessSync, constants, readFileSync, realpathSync, statSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { FactoryError } from './errors.js';
@@ -609,4 +610,17 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     handoff: handoffSetting(env),
     smokeProbeAllow: smokeProbeAllow(env, stateDir(env)),
   };
+}
+
+// The Claude CLI the factory runs (for the logins check): SF_CLAUDE, else the Agent SDK's own
+// binary for this platform, else claude on PATH.
+export function claudeExecutable(config: Config): string {
+  if (config.claudePath !== undefined) {
+    return config.claudePath;
+  }
+  try {
+    return createRequire(import.meta.url).resolve(`@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}/claude`);
+  } catch { // no SDK binary for this platform: claude on PATH
+    return 'claude';
+  }
 }

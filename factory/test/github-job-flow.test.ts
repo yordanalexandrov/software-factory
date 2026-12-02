@@ -119,8 +119,10 @@ test('a GitHub job starts from the frozen issue, a fix round adds its section to
     await waitFor(served, 'EL-12', 'ready_for_human_review', 2);
     assert.equal(await readFile(join(worktree, '.software-factory', 'EL-12.md'), 'utf8'), withFix);
     assert.equal(await exists(join(repo, '.software-factory', 'EL-12.md')), false);
-    // No request wrote to GitHub.
-    assert.deepEqual(fake.requests.filter((request) => request.method !== 'GET'), []);
+    // No request wrote to GitHub but sf serve's issue feedback (the repository's labels, the
+    // issue's labels and comments): never the issue's title, body or state.
+    const feedback = /^\/repos\/acme\/app\/(?:labels|issues\/12\/(?:labels|comments))(?:[/?]|$)/;
+    assert.deepEqual(fake.requests.filter((request) => request.method !== 'GET' && !(request.method !== 'PATCH' && feedback.test(request.path))), []);
   } finally {
     await stop(served);
   }
